@@ -49,7 +49,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 SITE_MIRRORS: dict[str, tuple[str, ...]] = {
     "aniworld.to": ("aniworld.to",),
     "s.to": ("s.to", "serienstream.to"),
-    "bs.to": ("bs.to", "burningseries.cx"),
+    "bs.to": ("bs.to", "burningseries.cx" "burningseries.ac", "bs.cine.to"),
     "anikototv.to": ("anikototv.to",),
     "hanime.tv": ("hanime.tv",),
     "animepahe.ch": ("animepahe.ch", "animepahe.ng"),
