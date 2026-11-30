@@ -1,3 +1,6 @@
+20261130:
+Added - 2 more mirror sites for burning series
+
 20260926:
 Added - Full AnimePahe support, titles that belong together are bundled in search results
 Added - French, Indonesian, Thai and vietnamese subtitles for Animepahe and Anikototv
