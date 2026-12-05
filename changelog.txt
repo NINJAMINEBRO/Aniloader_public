@@ -1,3 +1,10 @@
+20261205
+Added - aniworld.cc and 186.2.175.111 as mirror sites for aniworld
+Added - 186.2.175.5 as mirror site for s.to
+Fixed - Aniworld after its website update (search titles, seasons, episodes and downloads)
+Fixed - Anikoto new url ending
+Fixed - Burning Series sometimes downloading the wrong language
+
 20261130:
 Added - 2 more mirror sites for burning series
 
