@@ -1,4 +1,5 @@
 import asyncio
+import json
 import threading
 from urllib.parse import urljoin, urlsplit
 
@@ -8,6 +9,7 @@ from seleniumbase import SB
 from bs4 import BeautifulSoup
 
 import anikototv_series
+import site_mirrors
 from downloaders import KiwiStream, Vidstream, common
 from i18n import tr
 
@@ -79,7 +81,9 @@ def _fetch_watch_html(url: str) -> str:
     html = ""
     try:
         with SB(uc=True, headless2=True) as sb:
-            sb.open(url)
+            # The browser fetches on its own and cannot fall back, so it is
+            # handed a domain that is known to answer (see site_mirrors).
+            sb.open(site_mirrors.live_url(url))
             try:
                 # The server list is what we need.  Its entries are filled in
                 # by an AJAX call after the page loads, so wait for an actual
@@ -169,8 +173,12 @@ def _kiwi_stream_url(episode_url: str, soup: BeautifulSoup, language_code: str) 
     quality from it.  None when the track has no Kiwi-Stream downloads.
     """
     link = None
+    # The page links its episodes on whichever domain served it, so both sides
+    # are folded onto anikototv.to before they are compared.
+    wanted = site_mirrors.to_canonical(episode_url).rstrip("/")
     for a in soup.select("ul.ep-range li > a[data-mal]"):
-        if urljoin(episode_url, a.get("href", "")).rstrip("/") == episode_url.rstrip("/"):
+        href = site_mirrors.to_canonical(urljoin(episode_url, a.get("href", "")))
+        if href.rstrip("/") == wanted:
             link = a
             break
     if link is None:
@@ -217,7 +225,9 @@ def _vidstream_url(episode_url: str, soup: BeautifulSoup, language_code: str) ->
             return cached
 
         try:
-            data = common.http_get(
+            # Through site_mirrors, so anikototv.bz answers if anikototv.to
+            # stops redirecting there.
+            data = site_mirrors.http_get(
                 f"{parts.scheme}://{parts.netloc}/ajax/server?get={link_id}",
                 headers=headers,
             ).json()
@@ -570,8 +580,11 @@ _AJAX_HEADERS = {
 
 
 async def _fetch_json(session, url: str) -> dict:
-    async with session.get(url, timeout=aiohttp.ClientTimeout(total=30)) as response:
-        payload = await response.json(content_type=None)
+    # Through site_mirrors, so anikototv.bz answers if anikototv.to stops
+    # redirecting there.
+    payload = json.loads(await site_mirrors.fetch_text(
+        session, url, timeout=aiohttp.ClientTimeout(total=30)
+    ))
     return payload if isinstance(payload, dict) else {}
 
 
@@ -584,10 +597,9 @@ async def _series_details(session, series_url: str) -> tuple[int | None, str]:
     carry on without that season rather than failing the whole fetch.
     """
     try:
-        async with session.get(
-            series_url, timeout=aiohttp.ClientTimeout(total=30)
-        ) as response:
-            html = await response.text()
+        html = await site_mirrors.fetch_text(
+            session, series_url, timeout=aiohttp.ClientTimeout(total=30)
+        )
     except Exception as exc:
         print(f"[anikototv] series page fetch failed for {series_url}: {exc}")
         return None, ""

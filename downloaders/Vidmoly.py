@@ -11,7 +11,13 @@ import threading
 
 from downloaders import common
 
-VIDMOLY_PATTERN = compile(r"sources: \[{file:\"(?P<url>.*?)\"}]")
+# The player config is written either compactly - sources: [{file:"…"}] - or
+# spaced out with single quotes - sources: [{ file: '…' }] - depending on which
+# of Vidmoly's domains (vidmoly.to / .net / .biz) serves the embed, so both the
+# whitespace and the quote character are left open.
+VIDMOLY_PATTERN = compile(
+    r"""sources\s*:\s*\[\s*\{\s*file\s*:\s*(?P<quote>["'])(?P<url>.+?)(?P=quote)"""
+)
 
 _REFERER = "https://vidmoly.to/"
 

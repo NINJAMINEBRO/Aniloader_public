@@ -2,10 +2,10 @@ from PySide6 import QtWidgets, QtCore
 from bs4 import BeautifulSoup
 import aiohttp
 import asyncio
-import requests
 import threading
 
 import browser_fetch
+import site_mirrors
 from i18n import tr
 
 # The hostname this page handles (without www.)
@@ -17,13 +17,12 @@ SUPPORTED_PROVIDERS = ["VOE", "Vidmoly", "Doodstream", "Filemoon", "Vidoza", "Sp
 # Languages this site actually supports.
 SUPPORTED_LANGUAGES = ["German Dub", "Japanese · German Sub", "Japanese · English Sub"]
 
-# Maps global language display names → aniworld ``data-lang-key`` values.
-# aniworld uses numeric language keys on its hoster <li> elements:
+# Maps global language display names → aniworld ``data-language-id`` values.
+# Every hoster button on an episode page carries the numeric id of its track:
 #   1 = German Dub, 2 = Japanese with English subtitles,
 #   3 = Japanese with German subtitles.
-# (The previous "de"/"des"/"jps" values were bs.to codes and never matched
-#  anything on aniworld, so get_provider_url() always returned None and every
-#  download was skipped.)
+# The id is matched rather than the button's human-readable label
+# ("Deutsch · Synchron"), which is wording the site is free to change.
 LANGUAGE_CODES: dict[str, str] = {
     "German Dub":             "1",
     "Japanese · English Sub": "2",
@@ -38,13 +37,29 @@ _HEADERS = {
     )
 }
 
-# Per-process cache: episode URL -> fetched page HTML.
+# Series pages used to live under /anime/stream/<slug>; the redesign moved them
+# to /anime/<slug>.  Links in the old shape still turn up - typed from memory,
+# pasted from old bookmarks, or read from a title cache written before the
+# change - so they are rewritten onto the new path rather than refused.
+_OLD_SERIES_PATH = "/anime/stream/"
+_SERIES_PATH = "/anime/"
+
+
+def _modernise(url: str) -> str:
+    """*url* with an old ``/anime/stream/`` path moved onto ``/anime/``."""
+    return url.replace(_OLD_SERIES_PATH, _SERIES_PATH, 1)
+
+
+# Per-process cache: episode URL -> parsed page, or None if it could not be had.
 # get_provider_url is invoked once per (language, quality, provider) combination
 # for the *same* episode page, and the page content is identical across all of
-# them.  Caching means we clear Cloudflare at most once per episode instead of
-# spinning up a browser for every lookup.
-_page_cache: dict[str, str] = {}
-_page_cache_lock = threading.Lock()
+# them.  Caching means the page is fetched - and Cloudflare cleared - at most
+# once per episode instead of for every lookup.
+_page_cache: dict[str, BeautifulSoup | None] = {}
+# Episodes whose available combinations have already been listed, so a run of
+# unavailable combos reports the page's contents once instead of per attempt.
+_reported: set[str] = set()
+_page_lock = threading.Lock()
 
 
 # ------------------------------------------------------------------
@@ -54,32 +69,62 @@ _page_cache_lock = threading.Lock()
 def _fetch_episode_html(url: str) -> str:
     """Return the HTML of an episode page, transparently defeating Cloudflare.
 
-    Fast path: a normal ``requests.get``.  Only if that comes back as a
-    Cloudflare challenge (or fails) do we fall back to the real-browser path.
-    The final HTML is cached per URL so repeated provider/language lookups for
-    the same episode never re-fetch.
+    Fast path: a plain request through site_mirrors, so a backup domain answers
+    when aniworld.to does not.  Only when every domain comes back refused - a
+    Cloudflare challenge - or the request fails outright is the real-browser
+    path tried.
     """
-    with _page_cache_lock:
-        cached = _page_cache.get(url)
-    if cached is not None:
-        return cached
-
-    html = ""
     try:
-        response = requests.get(url, headers=_HEADERS, timeout=15)
+        response = site_mirrors.http_get(url, headers=_HEADERS)
         if not browser_fetch.looks_like_cloudflare(response.text, response.status_code):
-            html = response.text
+            return response.text
     except Exception as exc:
         print(f"[aniworld] requests fetch failed for {url}: {exc}")
 
-    # Fast path blocked or errored - use the browser fallback.
-    if not html:
-        print(f"[aniworld] Cloudflare detected, using browser fallback for {url}")
-        html = browser_fetch.fetch(url, "aniworld")
+    print(f"[aniworld] Cloudflare detected, using browser fallback for {url}")
+    return browser_fetch.fetch(url, "aniworld")
 
-    with _page_cache_lock:
-        _page_cache[url] = html
-    return html
+
+def _episode_page(episode_url: str) -> BeautifulSoup | None:
+    """The parsed episode page, fetched once per episode.
+
+    None means the page could not be fetched at all - reported here, so the
+    caller can treat None purely as "no URL".
+    """
+    with _page_lock:
+        if episode_url in _page_cache:
+            return _page_cache[episode_url]
+
+    html = _fetch_episode_html(episode_url)
+    soup = BeautifulSoup(html, "lxml") if html else None
+    if soup is None:
+        print(f"[aniworld] could not load {episode_url}")
+
+    with _page_lock:
+        _page_cache[episode_url] = soup
+    return soup
+
+
+def _report_missing(episode_url: str, soup: BeautifulSoup,
+                    language_code: str, provider: str) -> None:
+    """Say what the episode *does* offer when the asked-for combination is absent.
+
+    Without this, "not available" is indistinguishable from a page that could
+    not be parsed at all.  Printed once per episode, since the worker asks about
+    many combinations in a row.
+    """
+    with _page_lock:
+        if episode_url in _reported:
+            return
+        _reported.add(episode_url)
+
+    offered = sorted({
+        f"{b.get('data-language-id')} ({b.get('data-language-label')}) / {b.get('data-provider-name')}"
+        for b in soup.find_all("button")
+        if b.get("data-language-id") and b.get("data-provider-name")
+    })
+    print(f"[aniworld] {episode_url} offers: {', '.join(offered) or 'nothing'} "
+          f"(asked for {language_code} / {provider})")
 
 
 # ------------------------------------------------------------------
@@ -89,10 +134,11 @@ def _fetch_episode_html(url: str) -> str:
 def get_provider_url(episode_url: str, language_code: str, provider: str) -> str | None:
     """Resolve an aniworld episode page URL to a provider redirect URL.
 
-    Fetches the episode page (clearing Cloudflare when necessary), finds the
-    hoster ``<li>`` element that matches *language_code* (data-lang-key
-    attribute) and *provider* (inner h4 text), and returns the full
-    ``https://aniworld.to/redirect/…`` URL.
+    Each hoster on an episode page is a ``<button>`` carrying
+    ``data-language-id``, ``data-provider-name`` and ``data-play-url``.  The
+    button matching *language_code* and *provider* is looked up and its play
+    URL - ``/r?t=…``, which redirects to the hoster - returned as an absolute
+    URL on whichever of the site's domains is currently answering.
 
     Returns ``None`` when the language/provider combination is not available
     for this episode or when the page cannot be fetched.
@@ -101,29 +147,32 @@ def get_provider_url(episode_url: str, language_code: str, provider: str) -> str
     ----------
     episode_url:
         Full aniworld episode URL, e.g.
-        ``https://aniworld.to/anime/stream/series/staffel-1/episode-1``.
+        ``https://aniworld.to/anime/<slug>/staffel-1/episode-1``.
     language_code:
-        Site-internal language key from ``LANGUAGE_CODES``, e.g. ``"1"``.
+        Site-internal language id from ``LANGUAGE_CODES``, e.g. ``"1"``.
     provider:
         Provider display name as it appears on the site, e.g. ``"VOE"``.
     """
     try:
-        html = _fetch_episode_html(episode_url)
-        if not html:
+        episode_url = _modernise(episode_url)
+        soup = _episode_page(episode_url)
+        if soup is None:
+            return None  # unreachable - _episode_page reported it
+
+        button = soup.find(
+            "button",
+            {"data-language-id": language_code, "data-provider-name": provider},
+        )
+        if not button:
+            _report_missing(episode_url, soup, language_code, provider)
+            return None  # language or provider not available for this episode
+        href = button.get("data-play-url", "")
+        if not href:
             return None
-
-        soup = BeautifulSoup(html, "html.parser")
-
-        # Each hoster button is an <li data-lang-key="…" data-link-target="…">
-        # containing an <h4> with the provider name.
-        for li in soup.find_all("li", {"data-lang-key": language_code}):
-            h4 = li.find("h4")
-            if h4 and h4.get_text(strip=True) == provider:
-                href = li.get("data-link-target", "")
-                if href:
-                    return "https://aniworld.to" + href
-
-        return None  # language or provider not available for this episode
+        # The provider downloader fetches this redirect itself, outside
+        # site_mirrors' retry loop, so it is handed the domain currently known
+        # to be up rather than the canonical one.
+        return site_mirrors.live_url(site_mirrors.absolute(HOSTNAME, href))
 
     except Exception as exc:
         print(f"[aniworld] get_provider_url({episode_url!r}, {language_code!r}, {provider!r}): {exc}")
@@ -138,12 +187,12 @@ def _series_name_from_url(series_url: str) -> str:
     """Derive a human-readable series name from an aniworld series/episode URL.
 
     aniworld URLs are shaped like
-    ``https://aniworld.to/anime/stream/<slug>/staffel-1/episode-1`` - the path
-    segment right after ``stream/`` is the series slug.  The slug is turned into
+    ``https://aniworld.to/anime/<slug>/staffel-1/episode-1`` - the path
+    segment right after ``anime/`` is the series slug.  The slug is turned into
     a tidy folder name (hyphens → spaces, title-cased).
     """
     try:
-        slug = series_url.split("/anime/stream/", 1)[1].split("/", 1)[0]
+        slug = _modernise(series_url).split(_SERIES_PATH, 1)[1].split("/", 1)[0]
     except IndexError:
         slug = ""
     slug = slug.strip()
@@ -440,24 +489,28 @@ def build_content() -> QtWidgets.QWidget:
 # ------------------------------------------------------------------
 # Scraping
 # ------------------------------------------------------------------
-# Every page is asked for with a plain request first.  One that aniworld refuses
-# with HTTP 403 - Cloudflare turning the request away - is loaded again in an
-# undetected browser instead (see browser_fetch).  Chrome is only started once a
-# page has actually been refused, and one browser serves every refused page of
-# the series, so a blocked season list costs a single launch rather than one
-# per season.
+# Every page is asked for with a plain request first, through site_mirrors, so
+# aniworld.cc or the bare-IP mirror answers when aniworld.to does not.  A page
+# that every domain refuses - Cloudflare turning the request away - is loaded
+# again in an undetected browser instead (see browser_fetch).  Chrome is only
+# started once a page has actually been refused, and one browser serves every
+# refused page of the series, so a blocked season list costs a single launch
+# rather than one per season.
 
 async def get_seasons(url: str) -> dict:
-    """Fetch all seasons and their episodes concurrently."""
+    """Fetch all seasons and their episodes concurrently.
+    Movies are listed under Season_Movies.
+    """
+    url = _modernise(url)
     with browser_fetch.Browser("aniworld") as browser:
-        async with aiohttp.ClientSession() as session:
+        async with aiohttp.ClientSession(headers=_HEADERS) as session:
             html = await _fetch_page(session, url)
             refused = html is None
             if refused:
                 html = _fetch_refused_page(browser, url)
 
             soup = BeautifulSoup(html, "lxml")
-            page_elements = soup.select("div.hosterSiteDirectNav ul li a:not([data-episode-id])")
+            page_elements = soup.select("#season-nav a[href]")
             if refused and not page_elements:
                 raise RuntimeError(tr(
                     "aniworld.to refused the request (HTTP 403) and the browser "
@@ -465,7 +518,8 @@ async def get_seasons(url: str) -> dict:
                 ))
 
             season_items = [
-                (element.text.strip().replace("Filme", "0"), "https://aniworld.to" + element.get("href"))
+                (element.text.strip().replace("Filme", "0"),
+                 site_mirrors.absolute(HOSTNAME, element.get("href")))
                 for element in page_elements
             ]
 
@@ -477,11 +531,8 @@ async def get_seasons(url: str) -> dict:
         # back: it is one browser, driven one page at a time, and blocking in
         # it mid-gather would stall the requests still in flight.
         results = [
-            _parse_episodes(
-                page if page is not None else _fetch_refused_page(browser, season_url),
-                season,
-            )
-            for page, (season, season_url) in zip(pages, season_items)
+            _parse_episodes(page if page is not None else _fetch_refused_page(browser, season_url))
+            for page, (_season, season_url) in zip(pages, season_items)
         ]
 
     return {
@@ -495,33 +546,56 @@ async def get_seasons(url: str) -> dict:
 
 
 async def _fetch_page(session: aiohttp.ClientSession, url: str) -> "str | None":
-    """The page at *url*, or None when aniworld refused it with HTTP 403."""
-    async with session.get(url) as response:
-        if response.status == 403:
-            return None
-        return await response.text()
+    """The page at *url*, or None when every domain refused it.
+
+    A refusal (HTTP 403 and the like) is what the browser fallback can get
+    past.  Anything else - no domain reachable at all - is raised, since a
+    browser would fail on it just the same.
+    """
+    try:
+        return await site_mirrors.fetch_text(session, url)
+    except site_mirrors.SiteRefused:
+        return None
 
 
 def _fetch_refused_page(browser: browser_fetch.Browser, url: str) -> str:
-    """Load a page aniworld refused with HTTP 403 through the browser."""
-    print(f"[aniworld] {url} refused with HTTP 403 - loading it in the browser instead")
+    """Load a page aniworld refused through the browser."""
+    print(f"[aniworld] {url} was refused - loading it in the browser instead")
     return browser.fetch(url)
 
 
-def _parse_episodes(html: str, season_number: str) -> dict:
+def _parse_episodes(html: str) -> dict:
+    """The episodes listed on one season page, as ``{Episode_<n>: {url: title}}``.
+
+    Each episode is a ``tr.episode-row`` whose ``onclick`` navigates to the
+    episode page.  Its title cell carries the German title in a ``<strong>``
+    and the English one in a ``<span>``; the English title is used, as it was
+    before the redesign, and the German one stands in when it is missing.
+    """
     soup = BeautifulSoup(html, "lxml")
     episodes_dict = {}
 
-    for episode_num, element in enumerate(soup.select(f"tbody#season{season_number} tr"), start=1):
-        element_td = element.find("td", class_="seasonEpisodeTitle")
-        element_a = element_td.find("a")
-        href = element_a.get("href")
-        episode_title = element_a.find("span").text.strip()
-        # Some episodes append an "[Episode 001]" marker inside the span. It is
+    for episode_num, row in enumerate(soup.select("tr.episode-row"), start=1):
+        onclick = row.get("onclick", "")
+        if "'" not in onclick:
+            continue
+        href = onclick.split("'")[1]
+
+        cell = row.find("td", class_="episode-title-cell")
+        english = cell.find("span", class_="episode-title-eng") if cell else None
+        german = cell.find("strong", class_="episode-title-ger") if cell else None
+        episode_title = (
+            (english.get_text(strip=True) if english else "")
+            or (german.get_text(strip=True) if german else "")
+            or f"Episode {episode_num}"
+        )
+        # Some episodes append an "[Episode 001]" marker to the title. It is
         # always at the end, so cut everything from the marker onward so it
         # doesn't leak into the title (and the filename).
         if " [Episode " in episode_title:
             episode_title = episode_title[:episode_title.index(" [Episode ")]
-        episodes_dict[f"Episode_{episode_num}"] = {"https://aniworld.to" + href: episode_title}
+        episodes_dict[f"Episode_{episode_num}"] = {
+            site_mirrors.absolute(HOSTNAME, href): episode_title
+        }
 
     return episodes_dict

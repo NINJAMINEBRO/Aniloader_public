@@ -1,6 +1,4 @@
 from bs4 import BeautifulSoup
-from urllib.error import HTTPError
-from urllib.request import urlopen
 import aiohttp
 import asyncio
 import gzip
@@ -22,9 +20,12 @@ _HEADERS = {
 
 
 async def fetch_html(url, session):
-    """Fetches HTML content using a shared aiohttp session."""
-    async with session.get(url) as response:
-        return await response.text()
+    """Fetches HTML content using a shared aiohttp session.
+
+    Through site_mirrors, so anikototv.bz answers if anikototv.to stops
+    redirecting there.
+    """
+    return await site_mirrors.fetch_text(session, url)
 
 
 async def process_page(page_url, session, results):
@@ -38,8 +39,13 @@ async def process_page(page_url, session, results):
 
         for el in title_elements:
             # Trailing slash trimmed along with the "/ep-1": the season index is
-            # keyed on these URLs and the site writes them both ways.
-            href = el.get("href", "").strip().replace("/ep-1", "").rstrip("/")
+            # keyed on these URLs and the site writes them both ways.  The site
+            # writes them on anikototv.bz; folding them onto anikototv.to keeps
+            # them routable and matching the season index, whichever domain
+            # served the list.
+            href = el.get("href", "").strip()
+            href = site_mirrors.absolute("anikototv.to", href) if href else ""
+            href = href.replace("/ep-1", "").rstrip("/")
             alt_title = el.get("data-jp", "").strip()
             title = el.text.strip()
 
@@ -53,7 +59,7 @@ async def process_page(page_url, session, results):
 async def get_anikototv_titles():
     url = "https://anikototv.to/az-list"
     # 1. Make an initial synchronous request to find the max page number
-    html_response = requests.get(url).text
+    html_response = site_mirrors.read_text(url)
     soup = BeautifulSoup(html_response, "lxml")
 
     page_link_elements = soup.find_all("a", class_="page-link")
@@ -110,31 +116,37 @@ _ANIWORLD_INDEX = "https://aniworld.to/animes"
 
 
 def get_aniworld_titles():
+    # Fetched through site_mirrors, so aniworld.cc or the bare-IP mirror stands
+    # in when aniworld.to does not answer; the stored URLs stay on aniworld.to.
     via_browser = False
-    try:
-        html_response = urlopen(_ANIWORLD_INDEX)
-    except HTTPError as exc:
-        # A 403 is Cloudflare turning the plain request away, which an
-        # undetected browser can get past.  It is only started then - a browser
-        # takes seconds where the request takes milliseconds - and any other
-        # error is a genuine failure, raised as before.
-        if exc.code != 403:
-            raise
+    response = site_mirrors.http_get(_ANIWORLD_INDEX, headers=_HEADERS)
+    if response.status_code == 403:
+        # A 403 from every domain is Cloudflare turning the plain request away,
+        # which an undetected browser can get past.  It is only started then - a
+        # browser takes seconds where the request takes milliseconds - and any
+        # other error is a genuine failure, raised as before.
         print("[aniworld] title list refused with HTTP 403 - loading it in the browser instead")
         html_response = browser_fetch.fetch(_ANIWORLD_INDEX, "aniworld")
         via_browser = True
+    else:
+        response.raise_for_status()
+        html_response = response.text
     soup = BeautifulSoup(html_response, "lxml")
     titles_dict = {}
 
-    page_link_elements = soup.select("li a[data-alternative-title]")
-
-    for el in page_link_elements:
-        href = el.get("href", "").strip()
-        alt_title = el.get("data-alternative-title", "").strip()
-        title = el.text.strip()
+    # Since the site's redesign the index is laid out like s.to's: one
+    # <li class="series-item"> per series, its alternative titles in
+    # data-search and the link to /anime/<slug> inside.
+    for el in soup.find_all("li", class_="series-item"):
+        a_tag = el.find("a")
+        if not a_tag:
+            continue
+        href = a_tag.get("href", "").strip()
+        alt_title = el.get("data-search", "").strip()
+        title = a_tag.text.strip()
 
         if href and title:
-            titles_dict["https://aniworld.to" + href] = [title, alt_title]
+            titles_dict[site_mirrors.absolute("aniworld.to", href)] = [title, alt_title]
 
     if via_browser and not titles_dict:
         raise RuntimeError("HTTP 403, and the browser fallback could not get past it either")

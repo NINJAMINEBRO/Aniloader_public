@@ -399,7 +399,15 @@ def _crx_extension_dir() -> str:
 
 def _find_episode_hoster_href(name: str, season: str, episode: str,
                               language_code: str, provider: str) -> str | None:
-    """Find the episode's hoster link for *provider* on the season language page."""
+    """Find the episode's hoster link for *provider* on the season language page.
+
+    bs.to answers a request for a language the season does not have with the
+    listing of one it does have: ``…/1/en`` of a German-only series serves the
+    German links, and ``…/1/des`` of a series with only German and English
+    serves the English ones.  So a link is accepted only when its own language
+    segment is the one asked for - otherwise a missing English dub would be
+    downloaded as the German one and reported as English.
+    """
     listing_url = f"https://{HOSTNAME}/serie/{name}/{season}/{language_code}"
     with _bs_lock:
         html = _listing_cache.get(listing_url)
@@ -418,7 +426,15 @@ def _find_episode_hoster_href(name: str, season: str, episode: str,
     for icon in soup.find_all("i", class_="hoster"):
         anchor = icon.parent
         href = str(anchor.get("href", "")) if anchor else ""
-        if f"{season}/{episode}-" in href and href.split("/")[-1] == provider:
+        # serie/<name>/<season>/<episode>-<slug>/<language>/<provider>, matched
+        # segment by segment: a substring test for "1/1-" would also accept
+        # season 11's first episode.
+        parts = href.strip("/").split("/")
+        if (len(parts) >= 6
+                and parts[-4] == season
+                and parts[-3].split("-", 1)[0] == episode
+                and parts[-2] == language_code
+                and parts[-1] == provider):
             return site_mirrors.absolute(HOSTNAME, href)
     return None
 

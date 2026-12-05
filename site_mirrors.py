@@ -2,7 +2,8 @@
 
 bs.to and s.to are regularly unreachable - blocked, rate-limited, or simply
 down - while the very same catalogue stays online under a second domain
-(``burningseries.cx`` and ``serienstream.to``).  Every request the app makes to
+(``burningseries.cx`` and ``serienstream.to``); anikototv.to has moved to
+``anikototv.bz`` outright.  Every request the app makes to
 those sites therefore goes through here: the primary domain is tried first, and
 when it does not answer the request is repeated against the mirror.
 
@@ -37,8 +38,14 @@ errors, timeouts, and the statuses in :data:`_DOWN_STATUSES`.  A 404 does not:
 it is the site faithfully reporting that one particular page does not exist, and
 switching domains over it would turn a missing episode into a hunt across every
 mirror that can only end the same way.
+
+Some mirrors are bare IP addresses rather than domains.  They survive DNS blocks
+that take every named domain down, but the certificate they present is not one a
+client can verify for an IP, so they are spoken to over plain ``http://`` - see
+:func:`_scheme_for`.
 """
 
+import ipaddress
 import threading
 import time
 from urllib.parse import urljoin, urlparse, urlunparse
@@ -47,10 +54,12 @@ from urllib.parse import urljoin, urlparse, urlunparse
 # Sites with no known backup are listed too, so callers can route *all* their
 # requests through this module without special-casing.
 SITE_MIRRORS: dict[str, tuple[str, ...]] = {
-    "aniworld.to": ("aniworld.to",),
-    "s.to": ("s.to", "serienstream.to"),
-    "bs.to": ("bs.to", "burningseries.cx" "burningseries.ac", "bs.cine.to"),
-    "anikototv.to": ("anikototv.to",),
+    "aniworld.to": ("aniworld.to", "aniworld.cc", "186.2.175.111"),
+    "s.to": ("s.to", "serienstream.to", "186.2.175.5"),
+    "bs.to": ("bs.to", "burningseries.cx", "burningseries.ac", "bs.cine.to"),
+    # anikototv moved to .bz: .to now 301-redirects there, and the site's own
+    # links (A-Z list, season strips, episode lists) are all written on .bz.
+    "anikototv.to": ("anikototv.to", "anikototv.bz"),
     "hanime.tv": ("hanime.tv",),
     "animepahe.ch": ("animepahe.ch", "animepahe.ng"),
 }
@@ -89,6 +98,16 @@ _PROBE_TIMEOUT = 8
 _healthy: set[str] = set()
 _down_until: dict[str, float] = {}
 _lock = threading.Lock()
+
+
+class SiteRefused(RuntimeError):
+    """The last domain tried did answer, but refused to serve us.
+
+    Raised by :func:`fetch_text` when the final attempt failed on one of
+    :data:`_DOWN_STATUSES` rather than on the network.  A caller with a way past
+    a refusal - the browser fallback that clears a Cloudflare challenge - can
+    tell this apart from a site that could not be reached at all.
+    """
 
 
 # ----------------------------------------------------------------------
@@ -176,10 +195,34 @@ def hosts_for(site: str) -> list[str]:
 # URL rewriting
 # ----------------------------------------------------------------------
 
+def is_ip(host: str) -> bool:
+    """True when *host* is an IP address rather than a domain name."""
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _scheme_for(host: str) -> str:
+    """The URL scheme to reach *host* with.
+
+    Every named domain is spoken to over https.  A bare-IP mirror answers https
+    with a certificate that cannot be verified for an IP address, which a
+    verifying client - requests, aiohttp, the provider downloaders - rejects
+    outright; the same server answers plain http, so that is used instead.
+    """
+    return "http" if is_ip(host) else "https"
+
+
 def with_host(url: str, host: str) -> str:
-    """*url* pointed at *host*, keeping path, query and fragment untouched."""
+    """*url* pointed at *host*, keeping path, query and fragment untouched.
+
+    The scheme follows the host (see :func:`_scheme_for`), so moving a URL onto
+    an IP mirror and back again lands on http and https respectively.
+    """
     parsed = urlparse(url)
-    return urlunparse((parsed.scheme or "https", host, parsed.path,
+    return urlunparse((_scheme_for(host), host, parsed.path,
                        parsed.params, parsed.query, parsed.fragment))
 
 
@@ -293,7 +336,7 @@ async def fetch_text(session, url: str, **kwargs) -> str:
             async with session.get(attempt, **kwargs) as response:
                 if response.status in _DOWN_STATUSES:
                     note_failure(host)
-                    last_exc = RuntimeError(f"{host} returned HTTP {response.status}")
+                    last_exc = SiteRefused(f"{host} returned HTTP {response.status}")
                     if index + 1 < len(attempts):
                         _log_switch(attempts[index + 1], host, f"HTTP {response.status}")
                     continue
@@ -321,7 +364,7 @@ def probe(host: str) -> bool:
     try:
         # retries=0 - this *is* the retry decision, so retrying inside it would
         # only multiply the wait before falling through to the mirror.
-        resp = common.http_get(f"https://{host}/", timeout=_PROBE_TIMEOUT, retries=0)
+        resp = common.http_get(f"{_scheme_for(host)}://{host}/", timeout=_PROBE_TIMEOUT, retries=0)
     except Exception as exc:
         note_failure(host, hard=_is_dns_failure(exc))
         return False

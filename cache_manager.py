@@ -23,6 +23,15 @@ from app_paths import base_dir
 # after every run.
 _CACHE_DIR = base_dir() / "cache"
 
+# Link shapes the app no longer stores.  A title cache still holding them was
+# written before a site's redesign or domain move, so it is refreshed however
+# recent its timestamp - otherwise every search would keep offering the old
+# links until the cache happened to expire.
+_RETIRED_URL_PREFIXES = (
+    "https://aniworld.to/anime/stream/",   # aniworld moved series to /anime/<slug>
+    "https://anikototv.bz/",               # anikototv's new domain, stored as anikototv.to
+)
+
 
 # ------------------------------------------------------------------
 # Internal helpers
@@ -74,8 +83,13 @@ def is_stale(payload: dict, cache_days: int) -> bool:
     """Return *True* if the payload's timestamp is older than *cache_days* days.
 
     An unreadable or missing timestamp is treated as stale so a fresh fetch
-    is always triggered for malformed files.
+    is always triggered for malformed files, and so is a cache whose links use
+    a shape its site no longer serves (see ``_RETIRED_URL_PREFIXES``).
     """
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if isinstance(data, dict) and any(
+            isinstance(url, str) and url.startswith(_RETIRED_URL_PREFIXES) for url in data):
+        return True
     try:
         ts = datetime.fromisoformat(payload["timestamp"])
         # Normalise to tz-aware (handles files written before tz info was added)

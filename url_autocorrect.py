@@ -41,7 +41,7 @@ class Correction(NamedTuple):
 # site has no cached titles; with a cache loaded the real URLs are matched
 # directly, which is both stricter and always up to date.
 SITE_PATH_PREFIX: dict[str, str] = {
-    "aniworld.to": "/anime/stream/",
+    "aniworld.to": "/anime/",
     "s.to": "/serie/",
     "bs.to": "/serie/",
     "anikototv.to": "/watch/",
@@ -130,7 +130,11 @@ def _correct_host(host: str) -> str | None:
     supported = sorted(site_mirrors.all_hosts())
     if host in supported:
         return site_mirrors.canonical(host)
-    match = get_close_matches(host, supported, n=1, cutoff=_HOST_CUTOFF)
+    # IP mirrors are only ever taken verbatim: two of them can differ in a
+    # single digit while serving different sites, so a "close" IP is as likely
+    # to be the wrong site as a typo of the right one.
+    named = [h for h in supported if not site_mirrors.is_ip(h)]
+    match = get_close_matches(host, named, n=1, cutoff=_HOST_CUTOFF)
     return site_mirrors.canonical(match[0]) if match else None
 
 

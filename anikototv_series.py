@@ -32,9 +32,11 @@ endpoint about the one series it was handed.
 """
 
 import asyncio
+import json
 import re
 
 import cache_manager
+import site_mirrors
 
 # Stored next to the ordinary title cache (as ``anikototv_to_seasons.json``),
 # the same arrangement hanime.tv's episode index uses.  It is written whenever
@@ -129,7 +131,11 @@ def parse_seasons(html: str) -> "list[tuple[str, str, bool]]":
         anchor = slide.select_one("a[href]")
         if anchor is None:
             continue
-        url = (anchor.get("href") or "").strip().rstrip("/")
+        href = (anchor.get("href") or "").strip()
+        # Written on anikototv.bz by the site; folded onto anikototv.to like the
+        # catalogue's own links, so the index and the URLs it is looked up by
+        # agree whichever domain served them.
+        url = site_mirrors.absolute("anikototv.to", href).rstrip("/") if href else ""
         if not url:
             continue
         name = slide.select_one(".name")
@@ -153,12 +159,14 @@ async def _fetch_group(session, series_id: int, semaphore) -> "tuple[bool, list]
 
     async with semaphore:
         try:
-            async with session.get(
+            # Through site_mirrors, so anikototv.bz answers if anikototv.to
+            # stops redirecting there.
+            payload = json.loads(await site_mirrors.fetch_text(
+                session,
                 f"{SEASONS_API}{series_id}",
                 headers=AJAX_HEADERS,
                 timeout=aiohttp.ClientTimeout(total=30),
-            ) as response:
-                payload = await response.json(content_type=None)
+            ))
         except Exception:
             # A single failed lookup costs one series its grouping, which the
             # page recovers from on its own; it must not abort the sweep.
