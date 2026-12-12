@@ -1,4 +1,4 @@
-20261212 (release date)
+20261212
 Added - ReAnime (reanime.cz) support, all seasons of a show are grouped on one page
 Added - Flixcloud provider for ReAnime, dubbed episodes keep both the English and Japanese audio
 Added - F12 (or Settings > Support) saves a bug report next to the program, send it to me on Discord when a download fails
