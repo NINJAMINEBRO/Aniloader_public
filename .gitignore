@@ -172,3 +172,46 @@ cython_debug/
 /ffprobe.exe
 /ffmpeg
 /ffprobe
+
+# Written by the app next to itself while it runs: the session logs and
+# failed-download records (session_log.py), the bug reports F12 saves
+# (bug_report.py) and the Failed list (failed_downloads.py).
+/logs/
+/Aniloader_bug_report_*.txt
+/failed_downloads.json
+/failed_downloads.json.tmp
+/failed_downloads.json.bad
+
+# ----------------------------------------------------------------------
+# Local only: these may sit in this folder but never go to the public repo.
+# ----------------------------------------------------------------------
+
+# Personal settings and title caches. The app creates both by itself on first
+# use (settings_manager.py, cache_manager.py).
+/settings.json
+/cache/
+
+# Lock files SeleniumBase writes wherever it is started from.
+downloaded_files/
+
+# Editor and AI-assistant files.
+.idea/
+.vscode/
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+
+# Release tooling, store artwork and dev helpers.
+/build.bat
+/Icon.ico
+/ItchImage.png
+/testing.py
+
+# 27 MB browser extension, shipped next to the .exe in a release instead.
+/recaptcha-solver.crx
+
+# Release files.
+*.exe
+*.zip
+*.exe.new
+*.exe.old

@@ -1,0 +1,16 @@
+# Normalize line endings.
+# Store every text file as LF in the repo and check it out as LF on every
+# platform (Windows included).  Git auto-detects which files are text.
+# This keeps the working tree uniform and diffs clean.
+* text=auto eol=lf
+
+# Binary files: never alter their bytes or line endings.
+*.crx   binary
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.ico   binary
+*.zip   binary
+*.exe   binary
+*.dll   binary
