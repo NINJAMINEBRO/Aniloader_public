@@ -62,6 +62,8 @@ SITE_MIRRORS: dict[str, tuple[str, ...]] = {
     "anikototv.to": ("anikototv.to", "anikototv.bz"),
     "hanime.tv": ("hanime.tv",),
     "animepahe.ch": ("animepahe.ch", "animepahe.ng"),
+    # reanime.to is the site's other name; it redirects to reanime.cz.
+    "reanime.cz": ("reanime.cz", "reanime.bz", "reanime.wtf", "reanime.to"),
 }
 
 # How long a host stays benched after it failed before it is tried again. Long
@@ -189,6 +191,32 @@ def hosts_for(site: str) -> list[str]:
     return ([h for h in hosts if is_up(h)]
             + [h for h in hosts if not is_up(h) and not is_down(h)]
             + [h for h in hosts if is_down(h)])
+
+
+def status(site: str) -> list[tuple[str, str]]:
+    """``(domain, state)`` for each of *site*'s domains, best first - for bug reports.
+
+    Read-only: it reports what the app currently believes and never probes,
+    so it is instant and changes nothing.
+    """
+    # Copied under the lock, then evaluated: is_up()/is_down() take the lock
+    # themselves and it is not re-entrant.
+    with _lock:
+        healthy = set(_healthy)
+        down_until = dict(_down_until)
+    now = time.monotonic()
+    result = []
+    for host in hosts_for(site):
+        remaining = down_until.get(host, 0.0) - now
+        if remaining > 0:
+            minutes = max(1, round(remaining / 60))
+            reason = " (the domain does not resolve)" if remaining > _DOWN_TTL else ""
+            result.append((host, f"not answering{reason}, tried again in ~{minutes} min"))
+        elif host in healthy:
+            result.append((host, "answering"))
+        else:
+            result.append((host, "not tried yet"))
+    return result
 
 
 # ----------------------------------------------------------------------

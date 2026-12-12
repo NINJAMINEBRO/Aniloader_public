@@ -2,6 +2,7 @@ from bs4 import BeautifulSoup
 import aiohttp
 import asyncio
 import gzip
+import json
 import requests
 from xml.etree import ElementTree
 
@@ -313,5 +314,84 @@ def get_animepahe_titles():
     for href in animepahe_series.grouped_away(index):
         if href in titles_dict:
             titles_dict[href] = []
+
+    return titles_dict
+
+
+# reanime.cz's catalogue comes from its own search endpoint: an empty query
+# lists every entry, a hundred per request - the most it hands out at once - so
+# the ~21k entries take ~210 requests, fetched a few at a time.
+_REANIME_SEARCH = "https://reanime.cz/api/v1/search"
+_REANIME_PAGE = 100
+_REANIME_CONCURRENCY = 4
+# Music videos, commercials and promo clips are catalogue entries too, but there
+# is nothing in them to download.
+_REANIME_SKIP_FORMATS = {"MUSIC", "CM", "PV"}
+
+
+async def _reanime_page(session, offset: int, semaphore) -> dict:
+    """One page of the reanime.cz catalogue, starting at entry *offset*."""
+    async with semaphore:
+        # Through site_mirrors, so reanime.to answers if reanime.cz does not.
+        text = await site_mirrors.fetch_text(
+            session, f"{_REANIME_SEARCH}?limit={_REANIME_PAGE}&offset={offset}"
+        )
+    data = json.loads(text)
+    return data if isinstance(data, dict) else {}
+
+
+async def get_reanime_titles():
+    """Fetch the reanime.cz catalogue as ``{anime_url: [title, *alt_titles]}``.
+
+    Every season is an entry of its own on this site, and stays a row of its
+    own here: the catalogue carries nothing that says which entries belong
+    together.  The page puts a series back together when one is opened (see
+    ``pages/reanime_cz.py``).  Entries with no episode to watch yet are left out.
+    """
+    semaphore = asyncio.Semaphore(_REANIME_CONCURRENCY)
+    headers = {**_HEADERS, "Accept": "application/json"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        first = await _reanime_page(session, 0, semaphore)
+        total = first.get("total") if isinstance(first.get("total"), int) else 0
+        pages = [first]
+
+        offsets = list(range(_REANIME_PAGE, total, _REANIME_PAGE))
+        # A page that fails gets one more try before it is given up on, so a
+        # brief hiccup doesn't leave a hole in a list that is cached for days.
+        for _attempt in range(2):
+            if not offsets:
+                break
+            results = await asyncio.gather(
+                *(_reanime_page(session, offset, semaphore) for offset in offsets),
+                return_exceptions=True,
+            )
+            pages += [r for r in results if isinstance(r, dict)]
+            offsets = [o for o, r in zip(offsets, results) if not isinstance(r, dict)]
+        if offsets:
+            print(f"[reanime] {len(offsets)} catalogue pages could not be fetched")
+
+    titles_dict = {}
+    for page in pages:
+        for item in page.get("results") or []:
+            if not isinstance(item, dict):
+                continue
+            slug = item.get("anime_id")
+            if not (isinstance(slug, str) and slug):
+                continue
+            if str(item.get("format") or "").upper() in _REANIME_SKIP_FORMATS:
+                continue
+            if not (item.get("subbed") or item.get("dubbed")):
+                continue
+            title = item.get("title") if isinstance(item.get("title"), dict) else {}
+            # English first - it is what the site shows - then the romaji and
+            # Japanese titles as search aliases.
+            names = []
+            for key in ("english", "romaji", "native"):
+                name = title.get(key)
+                name = name.strip() if isinstance(name, str) else ""
+                if name and name not in names:
+                    names.append(name)
+            if names:
+                titles_dict[site_mirrors.absolute("reanime.cz", f"/anime/{slug}")] = names
 
     return titles_dict

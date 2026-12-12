@@ -26,7 +26,6 @@ TRANSLATIONS: dict[str, str] = {
         "{downloading} lượt tải đang chạy và {queued} lượt trong hàng chờ sẽ bị hủy.  Các tập tải dở sẽ bị xóa và có thể thêm lại vào hàng chờ sau khi khởi động lại.",
     "Yes": "Có",
     "No": "Không",
-    "OK": "OK",
     "Downloading…": "Đang tải…",
     "Update failed": "Cập nhật thất bại",
     "Could not install the update:": "Không thể cài đặt bản cập nhật:",
@@ -53,8 +52,6 @@ TRANSLATIONS: dict[str, str] = {
         "Bản cập nhật đã được cài nhưng tắt ngay sau khi khởi động (mã thoát {code}).",
 
     # --- Download panels ----------------------------------------------------
-    "Downloading ({count})": "Đang tải ({count})",
-    "Pending ({count})": "Đang chờ ({count})",
     "(retry {count}/{limit})": "(thử lại {count}/{limit})",
     "ffmpeg not found - install it and add it to your PATH, then retry":
         "Không tìm thấy ffmpeg - hãy cài đặt, thêm vào PATH rồi thử lại",
@@ -140,6 +137,10 @@ TRANSLATIONS: dict[str, str] = {
     "Set Download Path": "Chọn thư mục tải xuống",
     "No path set": "Chưa chọn thư mục",
     "Select Download Folder": "Chọn thư mục tải xuống",
+    "Open Download Folder": "Mở thư mục tải xuống",
+    "Could not open the download folder:": "Không thể mở thư mục tải xuống:",
+    "Check that it still exists and that its drive is connected, or set a new download path.":
+        "Hãy kiểm tra xem thư mục còn tồn tại và ổ đĩa của nó đã được kết nối chưa, hoặc chọn thư mục tải xuống khác.",
     "Website": "Trang web",
     "Search bar": "Thanh tìm kiếm",
     "Caching": "Bộ nhớ đệm",
@@ -151,6 +152,144 @@ TRANSLATIONS: dict[str, str] = {
     "Questions, bug reports and announcements": "Hỏi đáp, báo lỗi và thông báo",
     "Source code and releases": "Mã nguồn và các bản phát hành",
     "Official download page": "Trang tải xuống chính thức",
+
+    # --- Bug report (F12, Settings → Support) -------------------------------
+    "Create bug report (F12)": "Tạo báo cáo lỗi (F12)",
+    "Download not working?  Press F12 anywhere in Aniloader, or click below, to save a bug report in the program folder - then send that file along with your message.":
+        "Tải xuống không hoạt động?  Nhấn F12 ở bất kỳ đâu trong Aniloader, hoặc bấm nút bên dưới, để lưu báo cáo lỗi vào thư mục chương trình - rồi gửi tệp đó kèm tin nhắn của bạn.",
+    "Bug report saved": "Đã lưu báo cáo lỗi",
+    "Send this file along with a short description of what went wrong.":
+        "Hãy gửi tệp này kèm một mô tả ngắn về sự cố đã xảy ra.",
+    "Open folder": "Mở thư mục",
+    "Bug report": "Báo cáo lỗi",
+    "Could not save the bug report:": "Không thể lưu báo cáo lỗi:",
+
+    # --- Downloads (main page) ----------------------------------------------
+    "Search for a series, or paste a link": "Tìm một bộ phim hoặc dán liên kết",
+    "Downloading": "Đang tải",
+    "Pending": "Đang chờ",
+    "Failed": "Thất bại",
+    "Nothing downloading": "Không có gì đang tải",
+    "Search for a series above, pick its episodes and confirm - the downloads show up here.":
+        "Tìm một bộ phim ở trên, chọn các tập rồi xác nhận - các lượt tải sẽ hiện ở đây.",
+    "The queue is empty": "Hàng chờ trống",
+    "Episodes wait here until a download slot is free.":
+        "Các tập chờ ở đây cho đến khi có chỗ tải trống.",
+    "Starting…": "Đang bắt đầu…",
+    "Cancelling…": "Đang hủy…",
+    "Retry {count}/{limit}": "Thử lại {count}/{limit}",
+    "Cancel download": "Hủy lượt tải",
+    "Remove from queue": "Xóa khỏi hàng chờ",
+    "Clear queue": "Xóa hàng chờ",
+    "Remove every waiting episode from the queue": "Xóa mọi tập đang chờ khỏi hàng chờ",
+    "Queued {count} episodes": "Đã thêm {count} tập vào hàng chờ",
+    "Queued 1 episode": "Đã thêm 1 tập vào hàng chờ",
+    "Nothing new to download": "Không có gì mới để tải",
+    "{count} already downloaded": "{count} tập đã tải",
+    "{count} already queued": "{count} tập đã có trong hàng chờ",
+    "Removed from the queue": "Đã xóa khỏi hàng chờ",
+    "Queue cleared": "Đã xóa hàng chờ",
+    "{count} episodes removed": "Đã xóa {count} tập",
+    "1 episode removed": "Đã xóa 1 tập",
+    "Undo": "Hoàn tác",
+
+    # --- Failed downloads ---------------------------------------------------
+    "No failed downloads": "Không có lượt tải thất bại",
+    "Downloads that run out of retries show up here, with what went wrong and a way to retry them.":
+        "Các lượt tải đã hết số lần thử lại sẽ hiện ở đây, kèm lý do lỗi và cách thử lại.",
+    "Select a failed download to see what went wrong.":
+        "Chọn một lượt tải thất bại để xem lỗi là gì.",
+    "Retry": "Thử lại",
+    "Retry all": "Thử lại tất cả",
+    "Queue every failed download again, first":
+        "Đưa mọi lượt tải thất bại vào lại hàng chờ, lên đầu",
+    "Retry selected": "Thử lại mục đã chọn",
+    "Retry {count}": "Thử lại {count}",
+    "Dismiss": "Bỏ qua",
+    "Dismiss selected": "Bỏ qua mục đã chọn",
+    "Dismiss {count}": "Bỏ qua {count}",
+    "Clear list": "Xóa danh sách",
+    "Remove every entry from the Failed list": "Xóa mọi mục khỏi danh sách thất bại",
+    "Copy link": "Sao chép liên kết",
+    "Copy links": "Sao chép các liên kết",
+    "Copy error": "Sao chép lỗi",
+    "Copies the error and the log of the attempt, in English - for a bug report or a message asking for help":
+        "Sao chép lỗi và nhật ký của lần thử, bằng tiếng Anh - để gửi báo cáo lỗi hoặc tin nhắn nhờ trợ giúp",
+    "Technical details": "Chi tiết kỹ thuật",
+    "Failed at": "Thất bại lúc",
+    "Attempts": "Số lần thử",
+    "{run} of {allowed}": "{run}/{allowed}",
+    "Saving to": "Lưu vào",
+    "Episode page": "Trang tập phim",
+    "The host said: {detail}": "Máy chủ báo: {detail}",
+    "{count} downloads selected": "Đã chọn {count} lượt tải",
+    "Yesterday, {time}": "Hôm qua, {time}",
+    "Link copied": "Đã sao chép liên kết",
+    "{count} links copied": "Đã sao chép {count} liên kết",
+    "Error details copied": "Đã sao chép chi tiết lỗi",
+    "Retrying {count} downloads first": "Đang thử lại {count} lượt tải trước tiên",
+    "Retrying the download first": "Đang thử lại lượt tải này trước tiên",
+    "Nothing to retry": "Không có gì để thử lại",
+    "Enable a provider and a language for {sites} in Settings to retry the rest.":
+        "Bật một nhà cung cấp và một ngôn ngữ cho {sites} trong Cài đặt để thử lại phần còn lại.",
+    "{count} can no longer be downloaded with this version.":
+        "{count} mục không còn tải được bằng phiên bản này.",
+    "Dismissed": "Đã bỏ qua",
+    "{count} dismissed": "Đã bỏ qua {count}",
+    "Failed list cleared": "Đã xóa danh sách thất bại",
+    "{count} entries removed": "Đã xóa {count} mục",
+    "1 entry removed": "Đã xóa 1 mục",
+    "Download failed": "Tải xuống thất bại",
+    "{count} downloads failed": "{count} lượt tải thất bại",
+    "Latest: {episode} - {reason}": "Mới nhất: {episode} - {reason}",
+    "View": "Xem",
+
+    # --- Why a download failed (Failed list) --------------------------------
+    "Cancelled": "Đã hủy",
+    "You cancelled this download. Retry to start it again.":
+        "Bạn đã hủy lượt tải này. Hãy thử lại để bắt đầu lại.",
+    "ffmpeg not found": "Không tìm thấy ffmpeg",
+    "Put ffmpeg.exe next to Aniloader, or install ffmpeg and add it to your PATH.":
+        "Đặt ffmpeg.exe cạnh Aniloader, hoặc cài ffmpeg và thêm vào PATH.",
+    "Nothing enabled to try": "Không có gì được bật để thử",
+    "Enable at least one of this website's providers and languages in Settings.":
+        "Bật ít nhất một nhà cung cấp và một ngôn ngữ của trang web này trong Cài đặt.",
+    "Could not save the file": "Không thể lưu tệp",
+    "Check that the download folder exists, can be written to and has free space.":
+        "Kiểm tra xem thư mục tải xuống có tồn tại, ghi được và còn dung lượng trống không.",
+    "Unexpected error": "Lỗi không mong muốn",
+    "Something went wrong inside Aniloader. Press F12 to save a bug report and send it in.":
+        "Đã xảy ra lỗi bên trong Aniloader. Nhấn F12 để lưu báo cáo lỗi rồi gửi đi.",
+    "Access denied by the host (403)": "Máy chủ từ chối truy cập (403)",
+    "The stream link expired or the host refused it. Retrying later usually works.":
+        "Liên kết luồng đã hết hạn hoặc bị máy chủ từ chối. Thử lại sau thường sẽ được.",
+    "Video not found on the host (404)": "Không tìm thấy video trên máy chủ (404)",
+    "The host no longer has this video. Enabling more providers in Settings may help.":
+        "Máy chủ không còn video này. Bật thêm nhà cung cấp trong Cài đặt có thể giúp ích.",
+    "Too many requests (429)": "Quá nhiều yêu cầu (429)",
+    "The host is limiting downloads. Raise the download delay in Settings → General, then retry.":
+        "Máy chủ đang giới hạn lượt tải. Tăng độ trễ giữa các lượt tải trong Cài đặt → Chung rồi thử lại.",
+    "Network error": "Lỗi mạng",
+    "The connection failed or timed out. Check your internet connection and retry.":
+        "Kết nối bị lỗi hoặc hết thời gian chờ. Kiểm tra kết nối internet rồi thử lại.",
+    "No link for your languages and providers":
+        "Không có liên kết cho ngôn ngữ và nhà cung cấp của bạn",
+    "This episode is not offered in the languages and providers you enabled. Enable more of them in Settings.":
+        "Tập này không có ở các ngôn ngữ và nhà cung cấp bạn đã bật. Hãy bật thêm trong Cài đặt.",
+    "No working stream found": "Không tìm thấy luồng nào hoạt động",
+    "Every link was tried, but none could be downloaded in your quality range. Retry later, or widen the range or enable more providers.":
+        "Đã thử mọi liên kết nhưng không cái nào tải được trong khoảng chất lượng của bạn. Hãy thử lại sau, nới rộng khoảng chất lượng hoặc bật thêm nhà cung cấp.",
+    "See the technical details, or press F12 to save a bug report.":
+        "Xem chi tiết kỹ thuật, hoặc nhấn F12 để lưu báo cáo lỗi.",
+
+    # --- Status bar and messages --------------------------------------------
+    "{count} downloading": "{count} đang tải",
+    "{count} pending": "{count} đang chờ",
+    "{count} failed": "{count} thất bại",
+    "Show the failed downloads": "Hiện các lượt tải thất bại",
+    "Try again": "Thử lại",
+    "Close": "Đóng",
+    "Copy path": "Sao chép đường dẫn",
 
     # --- Download languages (Settings → Languages, download progress) -------
     "Japanese · English Sub": "Tiếng Nhật · Phụ đề tiếng Anh",

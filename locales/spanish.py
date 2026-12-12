@@ -26,7 +26,6 @@ TRANSLATIONS: dict[str, str] = {
         "Se cancelarán {downloading} descarga(s) en curso y {queued} en cola.  Los episodios a medio descargar se eliminan y se pueden volver a poner en cola tras el reinicio.",
     "Yes": "Sí",
     "No": "No",
-    "OK": "Aceptar",
     "Downloading…": "Descargando…",
     "Update failed": "Error al actualizar",
     "Could not install the update:": "No se pudo instalar la actualización:",
@@ -53,8 +52,6 @@ TRANSLATIONS: dict[str, str] = {
         "La actualización se instaló, pero se cerró justo después de iniciarse (código de salida {code}).",
 
     # --- Download panels ----------------------------------------------------
-    "Downloading ({count})": "Descargando ({count})",
-    "Pending ({count})": "Pendientes ({count})",
     "(retry {count}/{limit})": "(reintento {count}/{limit})",
     "ffmpeg not found - install it and add it to your PATH, then retry":
         "No se encontró ffmpeg - instálalo, añádelo a tu PATH y vuelve a intentarlo",
@@ -141,6 +138,10 @@ TRANSLATIONS: dict[str, str] = {
     "Set Download Path": "Elegir carpeta de descargas",
     "No path set": "Ninguna carpeta elegida",
     "Select Download Folder": "Seleccionar carpeta de descargas",
+    "Open Download Folder": "Abrir carpeta de descargas",
+    "Could not open the download folder:": "No se pudo abrir la carpeta de descargas:",
+    "Check that it still exists and that its drive is connected, or set a new download path.":
+        "Comprueba que todavía existe y que su unidad está conectada, o elige otra carpeta de descargas.",
     "Website": "Sitio web",
     "Search bar": "Barra de búsqueda",
     "Caching": "Caché",
@@ -152,6 +153,144 @@ TRANSLATIONS: dict[str, str] = {
     "Questions, bug reports and announcements": "Preguntas, informes de errores y anuncios",
     "Source code and releases": "Código fuente y lanzamientos",
     "Official download page": "Página oficial de descarga",
+
+    # --- Bug report (F12, Settings → Support) -------------------------------
+    "Create bug report (F12)": "Crear informe de error (F12)",
+    "Download not working?  Press F12 anywhere in Aniloader, or click below, to save a bug report in the program folder - then send that file along with your message.":
+        "¿Una descarga no funciona?  Pulsa F12 en cualquier parte de Aniloader, o haz clic abajo, para guardar un informe de error en la carpeta del programa - luego envía ese archivo junto con tu mensaje.",
+    "Bug report saved": "Informe de error guardado",
+    "Send this file along with a short description of what went wrong.":
+        "Envía este archivo junto con una breve descripción de lo que salió mal.",
+    "Open folder": "Abrir carpeta",
+    "Bug report": "Informe de error",
+    "Could not save the bug report:": "No se pudo guardar el informe de error:",
+
+    # --- Downloads (main page) ----------------------------------------------
+    "Search for a series, or paste a link": "Busca una serie o pega un enlace",
+    "Downloading": "Descargando",
+    "Pending": "Pendientes",
+    "Failed": "Fallidas",
+    "Nothing downloading": "No se está descargando nada",
+    "Search for a series above, pick its episodes and confirm - the downloads show up here.":
+        "Busca una serie arriba, elige sus episodios y confirma - las descargas aparecen aquí.",
+    "The queue is empty": "La cola está vacía",
+    "Episodes wait here until a download slot is free.":
+        "Los episodios esperan aquí hasta que quede libre un hueco de descarga.",
+    "Starting…": "Iniciando…",
+    "Cancelling…": "Cancelando…",
+    "Retry {count}/{limit}": "Reintento {count}/{limit}",
+    "Cancel download": "Cancelar descarga",
+    "Remove from queue": "Quitar de la cola",
+    "Clear queue": "Vaciar cola",
+    "Remove every waiting episode from the queue":
+        "Quitar de la cola todos los episodios en espera",
+    "Queued {count} episodes": "{count} episodios en cola",
+    "Queued 1 episode": "1 episodio en cola",
+    "Nothing new to download": "Nada nuevo que descargar",
+    "{count} already downloaded": "{count} ya descargados",
+    "{count} already queued": "{count} ya en cola",
+    "Removed from the queue": "Quitado de la cola",
+    "Queue cleared": "Cola vaciada",
+    "{count} episodes removed": "{count} episodios quitados",
+    "1 episode removed": "1 episodio quitado",
+    "Undo": "Deshacer",
+
+    # --- Failed downloads ---------------------------------------------------
+    "No failed downloads": "No hay descargas fallidas",
+    "Downloads that run out of retries show up here, with what went wrong and a way to retry them.":
+        "Las descargas que agotan sus reintentos aparecen aquí, con lo que salió mal y una forma de reintentarlas.",
+    "Select a failed download to see what went wrong.":
+        "Selecciona una descarga fallida para ver qué salió mal.",
+    "Retry": "Reintentar",
+    "Retry all": "Reintentar todo",
+    "Queue every failed download again, first":
+        "Volver a poner en cola todas las descargas fallidas, al principio",
+    "Retry selected": "Reintentar selección",
+    "Retry {count}": "Reintentar {count}",
+    "Dismiss": "Descartar",
+    "Dismiss selected": "Descartar selección",
+    "Dismiss {count}": "Descartar {count}",
+    "Clear list": "Vaciar lista",
+    "Remove every entry from the Failed list": "Quitar todas las entradas de la lista de fallidas",
+    "Copy link": "Copiar enlace",
+    "Copy links": "Copiar enlaces",
+    "Copy error": "Copiar error",
+    "Copies the error and the log of the attempt, in English - for a bug report or a message asking for help":
+        "Copia el error y el registro del intento, en inglés - para un informe de error o un mensaje pidiendo ayuda",
+    "Technical details": "Detalles técnicos",
+    "Failed at": "Falló el",
+    "Attempts": "Intentos",
+    "{run} of {allowed}": "{run} de {allowed}",
+    "Saving to": "Se guarda en",
+    "Episode page": "Página del episodio",
+    "The host said: {detail}": "El servidor respondió: {detail}",
+    "{count} downloads selected": "{count} descargas seleccionadas",
+    "Yesterday, {time}": "Ayer, {time}",
+    "Link copied": "Enlace copiado",
+    "{count} links copied": "{count} enlaces copiados",
+    "Error details copied": "Detalles del error copiados",
+    "Retrying {count} downloads first": "Reintentando primero {count} descargas",
+    "Retrying the download first": "Reintentando primero la descarga",
+    "Nothing to retry": "Nada que reintentar",
+    "Enable a provider and a language for {sites} in Settings to retry the rest.":
+        "Activa un proveedor y un idioma para {sites} en Ajustes para reintentar el resto.",
+    "{count} can no longer be downloaded with this version.":
+        "{count} ya no se pueden descargar con esta versión.",
+    "Dismissed": "Descartada",
+    "{count} dismissed": "{count} descartadas",
+    "Failed list cleared": "Lista de fallidas vaciada",
+    "{count} entries removed": "{count} entradas quitadas",
+    "1 entry removed": "1 entrada quitada",
+    "Download failed": "Descarga fallida",
+    "{count} downloads failed": "{count} descargas fallidas",
+    "Latest: {episode} - {reason}": "La última: {episode} - {reason}",
+    "View": "Ver",
+
+    # --- Why a download failed (Failed list) --------------------------------
+    "Cancelled": "Cancelada",
+    "You cancelled this download. Retry to start it again.":
+        "Cancelaste esta descarga. Reinténtala para empezarla de nuevo.",
+    "ffmpeg not found": "No se encontró ffmpeg",
+    "Put ffmpeg.exe next to Aniloader, or install ffmpeg and add it to your PATH.":
+        "Pon ffmpeg.exe junto a Aniloader, o instala ffmpeg y añádelo a tu PATH.",
+    "Nothing enabled to try": "Nada activado que probar",
+    "Enable at least one of this website's providers and languages in Settings.":
+        "Activa en Ajustes al menos un proveedor y un idioma de este sitio.",
+    "Could not save the file": "No se pudo guardar el archivo",
+    "Check that the download folder exists, can be written to and has free space.":
+        "Comprueba que la carpeta de descargas existe, que se puede escribir en ella y que tiene espacio libre.",
+    "Unexpected error": "Error inesperado",
+    "Something went wrong inside Aniloader. Press F12 to save a bug report and send it in.":
+        "Algo falló dentro de Aniloader. Pulsa F12 para guardar un informe de error y envíalo.",
+    "Access denied by the host (403)": "El servidor denegó el acceso (403)",
+    "The stream link expired or the host refused it. Retrying later usually works.":
+        "El enlace del stream caducó o el servidor lo rechazó. Reintentar más tarde suele funcionar.",
+    "Video not found on the host (404)": "Vídeo no encontrado en el servidor (404)",
+    "The host no longer has this video. Enabling more providers in Settings may help.":
+        "El servidor ya no tiene este vídeo. Activar más proveedores en Ajustes puede ayudar.",
+    "Too many requests (429)": "Demasiadas solicitudes (429)",
+    "The host is limiting downloads. Raise the download delay in Settings → General, then retry.":
+        "El servidor está limitando las descargas. Sube la pausa entre descargas en Ajustes → General y reintenta.",
+    "Network error": "Error de red",
+    "The connection failed or timed out. Check your internet connection and retry.":
+        "La conexión falló o tardó demasiado. Comprueba tu conexión a internet y reintenta.",
+    "No link for your languages and providers": "Sin enlace para tus idiomas y proveedores",
+    "This episode is not offered in the languages and providers you enabled. Enable more of them in Settings.":
+        "Este episodio no está disponible en los idiomas y proveedores que activaste. Activa más en Ajustes.",
+    "No working stream found": "No se encontró ningún stream que funcione",
+    "Every link was tried, but none could be downloaded in your quality range. Retry later, or widen the range or enable more providers.":
+        "Se probaron todos los enlaces, pero ninguno se pudo descargar en tu rango de calidad. Reintenta más tarde, amplía el rango o activa más proveedores.",
+    "See the technical details, or press F12 to save a bug report.":
+        "Mira los detalles técnicos o pulsa F12 para guardar un informe de error.",
+
+    # --- Status bar and messages --------------------------------------------
+    "{count} downloading": "{count} descargando",
+    "{count} pending": "{count} pendientes",
+    "{count} failed": "{count} fallidas",
+    "Show the failed downloads": "Mostrar las descargas fallidas",
+    "Try again": "Intentar de nuevo",
+    "Close": "Cerrar",
+    "Copy path": "Copiar ruta",
 
     # --- Download languages (Settings → Languages, download progress) -------
     "Japanese · English Sub": "Japonés · Subtítulos en inglés",

@@ -41,7 +41,6 @@ from English alone to a dozen Crunchyroll tracks - so a page asks
 """
 
 import base64
-import codecs
 import json
 import os
 import re
@@ -277,7 +276,15 @@ def _get_variants(master_url: str, referer: str) -> dict[str, str]:
     try:
         resp = common.http_get(master_url, headers=_headers(referer))
         if resp.status_code == 200:
-            variants = common.parse_hls_master(resp.text, master_url)
+            # download() fetches the segments of one playlist, so a variant
+            # whose sound is a separate rendition would come out silent.
+            # Leaving those out walks the sibling renditions below, which
+            # carry their audio.
+            variants = {
+                tier: variant.url
+                for tier, variant in common.parse_hls_master(resp.text, master_url).items()
+                if not variant.audio_url
+            }
             master_is_media = not variants and "#EXTINF" in resp.text
     except Exception:
         variants = {}
@@ -369,36 +376,6 @@ def _subtitle_output_args(code: str) -> list[str]:
     ]
 
 
-def _write_sidecar_srt(subtitle_path: str, download_path: str, file_name: str) -> bool:
-    """Save the subtitles as ``<episode>.srt`` next to the video.
-
-    Many players - Windows' Media Player among them - ignore subtitle tracks
-    embedded in an MP4 but load an .srt with the same name.  It is written as
-    UTF-8 with a BOM so Windows players don't garble accented characters.
-    """
-    srt_name = os.path.splitext(file_name)[0] + ".srt"
-    srt_path = os.path.join(download_path, srt_name)
-    # A leftover .srt would make ffmpeg refuse to write the new one.
-    try:
-        os.remove(srt_path)
-    except OSError:
-        pass
-
-    if not common.run_ffmpeg(subtitle_path, download_path, srt_name,
-                             attempts=1, output_args=["-c:s", "srt"]):
-        print(f"[Vidstream] could not save subtitles as {srt_name}")
-        return False
-    try:
-        with open(srt_path, "rb") as f:
-            data = f.read()
-        if not data.startswith(codecs.BOM_UTF8):
-            with open(srt_path, "wb") as f:
-                f.write(codecs.BOM_UTF8 + data)
-    except OSError:
-        return False
-    return True
-
-
 # ----------------------------------------------------------------------
 # Segment download
 # ----------------------------------------------------------------------
@@ -467,11 +444,12 @@ def download(url, download_path, file_name, quality=None):
         try:
             # MPEG-TS segments concatenate into one valid transport stream.
             with open(part_path, "wb") as part:
-                for segment in segments:
+                for done, segment in enumerate(segments, start=1):
                     data = _fetch_segment(segment, referer)
                     if data is None:
                         return False
                     part.write(data)
+                    common.report_progress(done / len(segments))
 
             if subtitle_code in SUBTITLE_LANGUAGES:
                 subtitle_path = _download_subtitle(
@@ -493,7 +471,9 @@ def download(url, download_path, file_name, quality=None):
                 return False
 
             if subtitle_path:
-                _write_sidecar_srt(subtitle_path, download_path, file_name)
+                # Also as a same-named .srt: many players ignore subtitle
+                # tracks inside an MP4 but load one next to it.
+                common.write_sidecar_srt(subtitle_path, download_path, file_name)
             return True
         finally:
             for path in (part_path, subtitle_path):

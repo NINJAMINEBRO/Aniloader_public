@@ -1,9 +1,14 @@
+import os
+
 from PySide6 import QtWidgets, QtCore, QtGui
 import i18n
 import settings_manager
 from i18n import N_, tr
-from styles import TOGGLE_STYLE, TOGGLE_BARE_STYLE
+import themes
 from themes import NEON_COLORS, DEFAULT_NEON_COLOR, apply_theme
+from ui import icons
+from ui.labels import WrapLabel
+from ui.style_utils import make_divider, make_transparent_scroll, set_property, set_role, set_variant
 from settings_manager import QUALITIES
 
 # Dedicated data role for PriorityList enabled state.
@@ -101,8 +106,8 @@ class _ChevronButton(QtWidgets.QAbstractButton):
 class PriorityItemDelegate(QtWidgets.QStyledItemDelegate):
     """Renders each PriorityList row as a compact toggle-style strip.
 
-    Checked   → green background, white text, green divider line.
-    Unchecked → palette button colours, mid-tone divider line.
+    Checked   → the toggles' green, white text, green divider line.
+    Unchecked → the theme's control colours, subtle divider line.
     No checkbox is drawn; toggling is handled by PriorityList.itemClicked.
     """
 
@@ -113,15 +118,15 @@ class PriorityItemDelegate(QtWidgets.QStyledItemDelegate):
         painter.save()
         rect = option.rect
 
+        tokens = themes.current_tokens()
         if checked:
-            bg  = QtGui.QColor("#166034")
+            bg  = QtGui.QColor(tokens.toggle_on)
             fg  = QtGui.QColor("#ffffff")
-            div = QtGui.QColor("#27ae60")
+            div = QtGui.QColor(tokens.toggle_on_border)
         else:
-            pal = option.palette
-            bg  = pal.button().color()
-            fg  = pal.buttonText().color()
-            div = pal.mid().color()
+            bg  = QtGui.QColor(tokens.control)
+            fg  = QtGui.QColor(tokens.text)
+            div = QtGui.QColor(tokens.border_strong)
 
         # Fill background (paints over any selection highlight)
         painter.fillRect(rect, bg)
@@ -204,11 +209,11 @@ class PriorityList(QtWidgets.QWidget):
     def _build(self, label: str) -> None:
         header = QtWidgets.QLabel(label)
         header.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        header.setStyleSheet("font-size: 11px; font-weight: 600;")
+        set_role(header, "subtitle")
 
         hint = QtWidgets.QLabel(tr("Drag to reorder  ·  click to toggle"))
         hint.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        hint.setStyleSheet("color: gray; font-size: 10px;")
+        set_role(hint, "caption")
 
         self._list = QtWidgets.QListWidget()
         self._list.setItemDelegate(PriorityItemDelegate(self._list))
@@ -298,7 +303,8 @@ class SettingsPage(QtWidgets.QWidget):
       Search bars - site toggles (which search bars are active).
       Providers   - global provider priority list.
       Languages   - global language priority list.
-      Support     - links to the Discord server, GitHub repo and itch.io page.
+      Support     - links to the Discord server, GitHub repo and itch.io page,
+                    and the "Create bug report" button.
 
     Parameters
     ----------
@@ -310,6 +316,13 @@ class SettingsPage(QtWidgets.QWidget):
         Called with (site: str, enabled: bool) when a site toggle changes.
     on_cache_toggle : callable, optional
         Called with (site: str, enabled: bool) when a site *cache* toggle changes.
+    on_bug_report : callable, optional
+        Called with no arguments by the Support tab's "Create bug report"
+        button - the same as pressing F12.  No button without it.
+    notify : callable, optional
+        ``notify(kind, title, message)`` shows a short non-blocking message
+        (the main window's toasts); *kind* is info, success, warning or error.
+        Without it such messages only go to the console.
     """
 
     def __init__(
@@ -318,6 +331,8 @@ class SettingsPage(QtWidgets.QWidget):
         on_back: callable,
         on_site_toggle: callable = None,
         on_cache_toggle: callable = None,
+        on_bug_report: callable = None,
+        notify: callable = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -325,6 +340,8 @@ class SettingsPage(QtWidgets.QWidget):
         self._on_back = on_back
         self._on_site_toggle = on_site_toggle
         self._on_cache_toggle = on_cache_toggle
+        self._on_bug_report = on_bug_report
+        self._notify = notify
         # Every (spin box, up chevron, down chevron) built by
         # _build_stepper_control, so one stepper can clear the value highlight
         # its neighbours were left holding.
@@ -339,34 +356,48 @@ class SettingsPage(QtWidgets.QWidget):
         QtWidgets.QApplication.instance().installEventFilter(self)
 
     def _build(self) -> None:
-        # ===== Back Button =====
-        back_button = QtWidgets.QPushButton(f"← {tr('Back')}")
+        # ===== Header: Back + page title =====
+        back_button = QtWidgets.QPushButton(tr("Back"))
+        back_button.setIcon(icons.icon("back"))
+        set_variant(back_button, "ghost")
+        back_button.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         back_button.clicked.connect(self._on_back)
 
+        title = QtWidgets.QLabel(tr("Settings"))
+        set_role(title, "title")
+
         top_layout = QtWidgets.QHBoxLayout()
+        top_layout.setSpacing(12)
         top_layout.addWidget(back_button)
+        top_layout.addWidget(title)
         top_layout.addStretch()
 
         # ===== Tab widget =====
+        # Every tab scrolls on its own, so no tab - the General one is the
+        # tallest - decides how small the whole window may get.
         self._tabs = QtWidgets.QTabWidget()
-        self._tabs.addTab(self._build_general_tab(),     tr("General"))
-        self._tabs.addTab(self._build_search_bars_tab(), tr("Search bars"))
-        self._tabs.addTab(self._build_providers_tab(),   tr("Providers"))
-        self._tabs.addTab(self._build_languages_tab(),   tr("Languages"))
-        self._tabs.addTab(self._build_support_tab(),     tr("Support"))
+        self._tabs.addTab(self._scrollable(self._build_general_tab()),     tr("General"))
+        self._tabs.addTab(self._scrollable(self._build_search_bars_tab()), tr("Search bars"))
+        self._tabs.addTab(self._scrollable(self._build_providers_tab()),   tr("Providers"))
+        self._tabs.addTab(self._scrollable(self._build_languages_tab()),   tr("Languages"))
+        self._tabs.addTab(self._scrollable(self._build_support_tab()),     tr("Support"))
 
         # ===== Page layout =====
         page_layout = QtWidgets.QVBoxLayout(self)
-        page_layout.setContentsMargins(10, 10, 10, 10)
+        page_layout.setContentsMargins(16, 12, 16, 12)
+        page_layout.setSpacing(10)
         page_layout.addLayout(top_layout)
-        page_layout.addWidget(self._tabs)
+        page_layout.addWidget(self._tabs, 1)
 
-        nmb_lbl = QtWidgets.QLabel("Made by NMB")
-        nmb_lbl.setAlignment(QtCore.Qt.AlignmentFlag.AlignLeft)
-        nmb_lbl.setStyleSheet(
-            "color: rgba(128, 128, 128, 0.22); font-size: 17px; background: transparent;"
-        )
-        page_layout.addWidget(nmb_lbl, alignment=QtCore.Qt.AlignmentFlag.AlignLeft)
+    @staticmethod
+    def _scrollable(tab: QtWidgets.QWidget) -> QtWidgets.QScrollArea:
+        """*tab* in a frameless scroll area that only scrolls when it has to."""
+        area = QtWidgets.QScrollArea()
+        area.setWidgetResizable(True)
+        area.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        area.setWidget(tab)
+        make_transparent_scroll(area)
+        return area
 
     # ------------------------------------------------------------------
     # Tab builders
@@ -391,10 +422,9 @@ class SettingsPage(QtWidgets.QWidget):
 
         # The interface only changes language on the next start (see i18n), so
         # picking another one says so - in the language just picked.
-        self.app_language_note = QtWidgets.QLabel()
-        self.app_language_note.setWordWrap(True)
+        self.app_language_note = WrapLabel()
         self.app_language_note.setAlignment(_ctr)
-        self.app_language_note.setStyleSheet("color: #c98a00; font-size: 10px;")
+        set_role(self.app_language_note, "warning")
         self.app_language_note.setFixedWidth(220)
         self._update_app_language_note()
 
@@ -448,13 +478,12 @@ class SettingsPage(QtWidgets.QWidget):
 
         # Note shown only when the value is high enough to strain bandwidth-
         # capped hosts (some then drop the odd episode to a lower quality).
-        self.sim_dl_note = QtWidgets.QLabel(tr(
+        self.sim_dl_note = WrapLabel(tr(
             "More than 4 at once can cause occasional quality drops on some "
             "hosts - 3-4 is recommended."
         ))
-        self.sim_dl_note.setWordWrap(True)
         self.sim_dl_note.setAlignment(_ctr)
-        self.sim_dl_note.setStyleSheet("color: #c98a00; font-size: 10px;")
+        set_role(self.sim_dl_note, "warning")
         self.sim_dl_note.setFixedWidth(220)
         self.sim_dl_note.setVisible(
             self._settings.get("simultaneous_downloads", 3) > 4
@@ -485,19 +514,26 @@ class SettingsPage(QtWidgets.QWidget):
         retries_row = self._build_stepper_row(tr("Retries:"), retries_box)
 
         # Download path
-        path_button = QtWidgets.QPushButton(f"📁  {tr('Set Download Path')}")
+        path_button = QtWidgets.QPushButton(tr('Set Download Path'))
+        path_button.setIcon(icons.icon("folder"))
         path_button.clicked.connect(self._choose_download_path)
+
+        # ...and the way to get to what was downloaded there.
+        open_folder_button = QtWidgets.QPushButton(tr('Open Download Folder'))
+        open_folder_button.setIcon(icons.icon("external"))
+        # clicked passes checked:bool - the slot takes no arguments.
+        open_folder_button.clicked.connect(lambda _checked=False: self._open_download_folder())
 
         saved_path = self._settings.get("download_path", "")
         self.path_label = QtWidgets.QLabel(
             _format_path(saved_path) if saved_path else tr("No path set")
         )
         self.path_label.setAlignment(_ctr)
-        self.path_label.setStyleSheet("color: gray; font-size: 11px;")
+        set_role(self.path_label, "caption")
 
         # Every field shows the same size box, sized for the longest value any
         # of them can reach ("300 s"), in rows of one shared width so the boxes
-        # sit at the same offset - and the pickers, toggle and path button take
+        # sit at the same offset - and the pickers, toggle and path buttons take
         # that width too, so the whole tab reads as one column however long the
         # labels of the chosen language are.
         self._align_stepper_widths(
@@ -511,7 +547,12 @@ class SettingsPage(QtWidgets.QWidget):
             sim_dl_row, delay_row, retries_row,
         )
         self._fit_toggle_width(self.toggle_shutdown, tr("Shutdown when done"), width)
-        path_button.setFixedWidth(max(width, path_button.sizeHint().width()))
+        # Both path buttons take one width, so they line up whichever of the
+        # two labels a translation makes the longer.
+        path_width = max(width, path_button.sizeHint().width(),
+                         open_folder_button.sizeHint().width())
+        path_button.setFixedWidth(path_width)
+        open_folder_button.setFixedWidth(path_width)
 
         layout = QtWidgets.QVBoxLayout(tab)
         layout.setContentsMargins(20, 20, 20, 20)
@@ -535,6 +576,7 @@ class SettingsPage(QtWidgets.QWidget):
         layout.addWidget(retries_row,          alignment=_ctr)
         layout.addSpacing(14)
         layout.addWidget(path_button,          alignment=_ctr)
+        layout.addWidget(open_folder_button,   alignment=_ctr)
         layout.addWidget(self.path_label,      alignment=_ctr)
         layout.addStretch()
 
@@ -692,11 +734,8 @@ class SettingsPage(QtWidgets.QWidget):
         spinbox.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         spinbox.valueChanged.connect(on_change)
         # The container frame carries the border; the spin box sits flush inside
-        # it (override the theme's own border/background for this one widget).
-        spinbox.setStyleSheet(
-            "QSpinBox { border: none; background: transparent; padding: 2px 0 2px 4px; }"
-            "QSpinBox:focus { border: none; }"
-        )
+        # it (ui/stylesheet.py styles both: QFrame#stepperBox and embedded).
+        set_property(spinbox, "embedded", True)
 
         up = _ChevronButton("up")
         down = _ChevronButton("down")
@@ -719,11 +758,7 @@ class SettingsPage(QtWidgets.QWidget):
 
         box = QtWidgets.QFrame()
         box.setObjectName("stepperBox")
-        box.setFixedHeight(28)
-        box.setStyleSheet(
-            "#stepperBox { border: 1px solid palette(mid); border-radius: 4px;"
-            " background: palette(base); }"
-        )
+        box.setFixedHeight(30)
         box_layout = QtWidgets.QHBoxLayout(box)
         box_layout.setContentsMargins(0, 0, 0, 0)
         box_layout.setSpacing(0)
@@ -773,7 +808,6 @@ class SettingsPage(QtWidgets.QWidget):
         layout.setAlignment(QtCore.Qt.AlignmentFlag.AlignHCenter | _top)
 
         # --- Per-site grid: Website | Search bar | Caching ---
-        _h_style  = "font-size: 11px; font-weight: 600;"
         _left_mid = QtCore.Qt.AlignmentFlag.AlignLeft | QtCore.Qt.AlignmentFlag.AlignVCenter
 
         grid = QtWidgets.QGridLayout()
@@ -781,13 +815,10 @@ class SettingsPage(QtWidgets.QWidget):
         grid.setVerticalSpacing(8)
 
         # Column headers
-        h_website = QtWidgets.QLabel(tr("Website"))
-        h_website.setStyleSheet(_h_style)
-        h_search  = QtWidgets.QLabel(tr("Search bar"))
-        h_search.setStyleSheet(_h_style)
+        h_website = set_role(QtWidgets.QLabel(tr("Website")), "section")
+        h_search  = set_role(QtWidgets.QLabel(tr("Search bar")), "section")
         h_search.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        h_cache   = QtWidgets.QLabel(tr("Caching"))
-        h_cache.setStyleSheet(_h_style)
+        h_cache   = set_role(QtWidgets.QLabel(tr("Caching")), "section")
         h_cache.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         grid.addWidget(h_website, 0, 0, _left_mid)
         grid.addWidget(h_search,  0, 1, QtCore.Qt.AlignmentFlag.AlignCenter)
@@ -801,6 +832,7 @@ class SettingsPage(QtWidgets.QWidget):
             ("anikototv.to", "anikototv.to", "anikototv.to_cache"),
             ("hanime.tv",    "hanime.tv",    "hanime.tv_cache"),
             ("animepahe.ch", "animepahe.ch", "animepahe.ch_cache"),
+            ("reanime.cz",   "reanime.cz",   "reanime.cz_cache"),
         ]
         for i, (site_label, site_key, cache_key) in enumerate(_sites, start=1):
             name_lbl  = QtWidgets.QLabel(site_label)
@@ -817,9 +849,7 @@ class SettingsPage(QtWidgets.QWidget):
         layout.addWidget(grid_container, alignment=_ctr)
 
         # --- Separator ---
-        sep = QtWidgets.QFrame()
-        sep.setFrameShape(QtWidgets.QFrame.Shape.HLine)
-        sep.setFrameShadow(QtWidgets.QFrame.Shadow.Sunken)
+        sep = make_divider()
         layout.addSpacing(6)
         layout.addWidget(sep)
         layout.addSpacing(6)
@@ -877,7 +907,8 @@ class SettingsPage(QtWidgets.QWidget):
         """One button per SUPPORT_LINKS entry, opening it in the browser.
 
         Each address is printed under its button as well, selectable, so it can
-        be copied or passed on without opening it.
+        be copied or passed on without opening it.  Below them, the "Create bug
+        report" button, when there is an *on_bug_report* callback.
         """
         tab = QtWidgets.QWidget()
         _ctr = QtCore.Qt.AlignmentFlag.AlignCenter
@@ -889,19 +920,20 @@ class SettingsPage(QtWidgets.QWidget):
             QtCore.Qt.AlignmentFlag.AlignHCenter | QtCore.Qt.AlignmentFlag.AlignTop
         )
 
-        intro = QtWidgets.QLabel(tr(
+        intro = WrapLabel(tr(
             "Need help, found a bug or have an idea?  Get in touch on Discord, "
             "or find the source code and the latest version below."
         ))
-        intro.setWordWrap(True)
         intro.setAlignment(_ctr)
         intro.setFixedWidth(320)
-        intro.setStyleSheet("color: gray; font-size: 11px;")
+        set_role(intro, "muted")
         layout.addWidget(intro, alignment=_ctr)
         layout.addSpacing(14)
 
         for name, purpose, url in SUPPORT_LINKS:
-            button = QtWidgets.QPushButton(f"{name}  ↗")
+            button = QtWidgets.QPushButton(name)
+            button.setIcon(icons.icon("external"))
+            button.setLayoutDirection(QtCore.Qt.LayoutDirection.RightToLeft)
             button.setFixedWidth(200)
             button.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
             button.setToolTip(url)
@@ -912,11 +944,11 @@ class SettingsPage(QtWidgets.QWidget):
 
             purpose_label = QtWidgets.QLabel(tr(purpose))
             purpose_label.setAlignment(_ctr)
-            purpose_label.setStyleSheet("font-size: 11px;")
+            set_role(purpose_label, "small")
 
             address = QtWidgets.QLabel(url.removeprefix("https://"))
             address.setAlignment(_ctr)
-            address.setStyleSheet("color: gray; font-size: 11px;")
+            set_role(address, "caption")
             address.setTextInteractionFlags(
                 QtCore.Qt.TextInteractionFlag.TextSelectableByMouse
             )
@@ -925,6 +957,33 @@ class SettingsPage(QtWidgets.QWidget):
             layout.addWidget(purpose_label, alignment=_ctr)
             layout.addWidget(address, alignment=_ctr)
             layout.addSpacing(14)
+
+        if self._on_bug_report is not None:
+            # The same as F12 - for whoever reads this tab first, and for
+            # laptops where F12 needs the Fn key.
+            sep = make_divider()
+            sep.setFixedWidth(320)
+            layout.addWidget(sep, alignment=_ctr)
+            layout.addSpacing(14)
+
+            hint = WrapLabel(tr(
+                "Download not working?  Press F12 anywhere in Aniloader, or click "
+                "below, to save a bug report in the program folder - then send "
+                "that file along with your message."
+            ))
+            hint.setAlignment(_ctr)
+            hint.setFixedWidth(320)
+            set_role(hint, "muted")
+            layout.addWidget(hint, alignment=_ctr)
+            layout.addSpacing(8)
+
+            report_button = QtWidgets.QPushButton(tr("Create bug report (F12)"))
+            report_button.setIcon(icons.icon("bug"))
+            report_button.setFixedWidth(200)
+            report_button.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
+            # clicked passes checked:bool - the callback takes no arguments.
+            report_button.clicked.connect(lambda _checked=False: self._on_bug_report())
+            layout.addWidget(report_button, alignment=_ctr)
 
         layout.addStretch()
         return tab
@@ -949,13 +1008,13 @@ class SettingsPage(QtWidgets.QWidget):
         metrics = btn.fontMetrics()
         widest = max(metrics.horizontalAdvance(self._toggle_text(label, state))
                      for state in (True, False))
-        # TOGGLE_STYLE's 16px padding on each side and its border, plus air.
+        # The toggle variant's 16px padding on each side and its border, plus air.
         btn.setFixedWidth(max(minimum, widest + 40))
 
     def _make_toggle(self, label: str, key: str) -> QtWidgets.QPushButton:
         btn = QtWidgets.QPushButton(self._toggle_text(label, False))
         btn.setCheckable(True)
-        btn.setStyleSheet(TOGGLE_STYLE)
+        set_variant(btn, "toggle")
         self._fit_toggle_width(btn, label)
         # Connect before setChecked so a saved True restores the label correctly
         btn.toggled.connect(
@@ -975,7 +1034,7 @@ class SettingsPage(QtWidgets.QWidget):
         """Toggle that only saves to settings - does not fire _on_site_toggle."""
         btn = QtWidgets.QPushButton(self._toggle_text(label, False))
         btn.setCheckable(True)
-        btn.setStyleSheet(TOGGLE_STYLE)
+        set_variant(btn, "toggle")
         self._fit_toggle_width(btn, label)
         btn.toggled.connect(
             lambda checked, b=btn, k=key, l=label: self._on_simple_toggle(b, k, l, checked)
@@ -992,7 +1051,7 @@ class SettingsPage(QtWidgets.QWidget):
         """Compact ON/OFF toggle for grid layouts - no label embedded in the button text."""
         btn = QtWidgets.QPushButton(tr("OFF"))
         btn.setCheckable(True)
-        btn.setStyleSheet(TOGGLE_BARE_STYLE)
+        set_variant(btn, "toggle-bare")
         # 70px fits ON/OFF in every language shipped; measured all the same, in
         # case a translation ever runs longer.
         metrics = btn.fontMetrics()
@@ -1116,3 +1175,22 @@ class SettingsPage(QtWidgets.QWidget):
             self._settings["download_path"] = path
             self.path_label.setText(_format_path(path))
             settings_manager.save(self._settings)
+
+    def _open_download_folder(self) -> None:
+        """Open the download folder in Explorer (the system file manager elsewhere)."""
+        # Resolved like episode_dir_and_name() in download_worker does, so this
+        # is the folder the downloads actually go to.
+        path = os.path.abspath(self._settings.get("download_path", "."))
+        if os.path.isdir(path) and QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(path)):
+            return
+        # Deleted, or on a drive that is not connected: say so rather than
+        # create it - opening a folder should not change anything on disk.
+        print(f"[settings] Could not open the download folder {path!r}")
+        if self._notify is not None:
+            self._notify(
+                "warning",
+                tr("Could not open the download folder:"),
+                f"{path}\n"
+                + tr("Check that it still exists and that its drive is connected, "
+                     "or set a new download path."),
+            )

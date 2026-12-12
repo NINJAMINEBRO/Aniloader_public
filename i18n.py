@@ -59,6 +59,13 @@ def current_language() -> str:
     return _language
 
 
+def qt_locale():
+    """A QLocale for the interface language - for dates and times shown to the user."""
+    from PySide6 import QtCore
+
+    return QtCore.QLocale(LANGUAGES[_language][2])
+
+
 def tr(text: str, /, **values) -> str:
     """*text* in the interface language, ``{placeholders}`` filled from *values*.
 

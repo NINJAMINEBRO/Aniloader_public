@@ -1,5 +1,7 @@
 from PySide6 import QtWidgets, QtCore, QtGui
 
+import themes
+
 
 class TitleDelegate(QtWidgets.QStyledItemDelegate):
     """Renders each completer row as:
@@ -48,7 +50,7 @@ class TitleDelegate(QtWidgets.QStyledItemDelegate):
             site_color = QtGui.QColor(option.palette.highlightedText().color())
             site_color.setAlphaF(0.55)
         else:
-            site_color = QtGui.QColor("#888888")
+            site_color = QtGui.QColor(themes.current_tokens().text_muted)
         painter.save()
         painter.setPen(site_color)
         painter.drawText(

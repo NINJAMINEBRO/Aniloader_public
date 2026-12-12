@@ -1,92 +1,130 @@
-"""Download queue, worker pool, status panels, and shutdown-when-done.
+"""Download queue, worker pool, the Failed list, and shutdown-when-done.
 
-A self-contained widget that owns the pending/active download lifecycle and
-renders the side-by-side "Downloading" / "Pending" panels.  The main window
-hands it episodes via :meth:`enqueue` and drops the widget into its layout;
-everything else - spawning workers up to the simultaneous-downloads limit,
-spacing those starts out by the configured download delay, sending failed
-episodes to the back of the queue for another attempt, updating the panels,
-and optionally shutting the machine down once the queue drains, with a
-warning window to cancel it (see shutdown_popup) - happens internally.
+:class:`DownloadManager` is the controller behind the Downloads area.  It owns
+the queue, starts an :class:`EpisodeDownloadWorker` per episode up to the
+simultaneous-downloads limit, spaces those starts out by the configured
+download delay, sends a failed episode to the back of the queue for another
+attempt, and keeps the ones that ran out of attempts on the Failed list
+(failed_downloads) - with the reason, and the means to retry them, even after
+a restart.  Optionally it shuts the machine down once the queue drains, with a
+warning window to cancel that (see shutdown_popup).
+
+It draws nothing: the views in ui/ show its three models - active, pending,
+failed - and call its methods for their buttons.
 """
 
 import sys
 import subprocess
 import time
+import traceback
 from collections import deque
+from datetime import datetime
+from typing import NamedTuple
+from urllib.parse import urlparse
 
-from PySide6 import QtWidgets, QtCore, QtGui
+from PySide6 import QtCore
 
-from download_worker import EpisodeDownloadWorker, episode_code, is_already_downloaded
+import failure_reasons
+import session_log
+import settings_manager
+import site_mirrors
+import version
+from download_jobs import DownloadJob, DownloadResult, SiteContext
+from download_worker import EpisodeDownloadWorker, is_already_downloaded
+from failed_downloads import FailedDownloadStore, new_id
 from i18n import tr
 from shutdown_popup import ShutdownPopup
+from ui.download_models import (
+    ActiveDownloadsModel, ActiveItem, FailedDownloadsModel, PendingQueueModel, QueuedItem,
+)
 
 # Seconds between scheduling the shutdown-when-done and the PC switching off -
 # the time the warning window gives to cancel it.
 _SHUTDOWN_DELAY = 60
 
-
-class _FullWidthDelegate(QtWidgets.QStyledItemDelegate):
-    """Item delegate that sizes every row to the widest label in its panel.
-
-    Both panels keep ``setUniformItemSizes(True)`` for the pending list's
-    performance, which makes Qt reuse a single size hint for every row.
-    Reporting the *widest* label's width here means the longest entry still
-    fits, so no line has to be elided - the panel scrolls sideways instead.
-    """
-
-    _PADDING = 12          # breathing room right of the longest label
-    # Only the longest few strings are actually measured: character count is a
-    # good enough proxy to shortlist candidates, and measuring a thousand
-    # pending labels on every queue change would not be.
-    _MEASURE_CANDIDATES = 25
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._width = 0
-
-    def update_width(self, labels: list[str], font_metrics: QtGui.QFontMetrics) -> None:
-        """Recompute the row width from *labels*; call before repopulating."""
-        widest = 0
-        for text in sorted(labels, key=len, reverse=True)[: self._MEASURE_CANDIDATES]:
-            widest = max(widest, font_metrics.horizontalAdvance(text))
-        self._width = widest + self._PADDING
-
-    def sizeHint(self, option, index):
-        hint = super().sizeHint(option, index)
-        return QtCore.QSize(max(hint.width(), self._width), hint.height())
+# Failed-list entries listed by name in a bug report.
+_REPORTED_FAILED = 15
 
 
-class DownloadManager(QtWidgets.QWidget):
-    """Owns the download queue + workers and shows the two status panels.
+class EnqueueSummary(NamedTuple):
+    queued: int
+    already_downloaded: int
+    already_queued: int
+
+
+class RetrySummary(NamedTuple):
+    queued: int
+    already_downloaded: int      # the file exists by now: taken off the list
+    already_queued: int          # queued or downloading already: taken off the list
+    unavailable: int             # left on the list (see blocked_sites)
+    blocked_sites: tuple         # sites with no provider or language enabled
+
+
+def _episode_number(record: dict):
+    """The episode number a record was made with, for rebuilding its job."""
+    value = record.get("ep_num")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value
+    text = str(record.get("episode", "0"))
+    try:
+        return int(text)
+    except ValueError:
+        try:
+            return float(text)
+        except ValueError:
+            return 0
+
+
+class DownloadManager(QtCore.QObject):
+    """Owns the download queue, the workers and the Failed list.
 
     Parameters
     ----------
     settings_state : dict
         Shared mutable settings dict (read for ``simultaneous_downloads``,
-        ``download_delay``, ``failed_retries`` and ``shutdown_when_done``).
-        Held by reference so live changes are seen.
+        ``download_delay``, ``failed_retries``, ``shutdown_when_done`` and the
+        enabled providers/languages).  Held by reference so live changes are
+        seen.
+    contexts : dict
+        ``{site: SiteContext}`` for every website that can download - how a
+        failed download found again after a restart gets retried.
+    store : FailedDownloadStore, optional
+        Where the Failed list lives; by default ``failed_downloads.json`` next
+        to the settings.
+
+    Signals
+    -------
+    counts_changed(active, pending, failed)
+        After anything that changes one of the three numbers.
+    download_failed(record)
+        A download ran out of attempts and went onto the Failed list.
     """
 
-    def __init__(self, settings_state: dict, parent=None):
+    counts_changed = QtCore.Signal(int, int, int)
+    download_failed = QtCore.Signal(dict)
+
+    def __init__(self, settings_state: dict, contexts: dict[str, SiteContext] | None = None,
+                 store: FailedDownloadStore | None = None, parent=None):
         super().__init__(parent)
         self._settings = settings_state
+        self._contexts: dict[str, SiteContext] = dict(contexts or {})
+        self._store = store if store is not None else FailedDownloadStore(parent=self)
 
-        # Download queue (pending episodes).  Each entry:
-        #   (url, series_name, season_label, ep_num, title, sp, sl, lc, uc)
-        # A deque gives O(1) popleft, which matters when 1000+ are queued.
-        self._download_queue: deque = deque()
-        # Active download workers keyed by episode URL
-        self._active_workers: dict[str, EpisodeDownloadWorker] = {}
-        # url -> one-line label / latest status string for the panels
-        self._active_labels: dict[str, str] = {}
-        self._active_status: dict[str, str] = {}
-        # url -> the queue entry a running worker came from, kept so a failed
-        # episode can be put back on the queue without rebuilding it.
-        self._active_items: dict[str, tuple] = {}
+        self.active_model = ActiveDownloadsModel(self)
+        self.pending_model = PendingQueueModel(self)
+        self.failed_model = FailedDownloadsModel(self._store, self)
+
+        # Running workers keyed by episode URL.
+        self._workers: dict[str, EpisodeDownloadWorker] = {}
         # url -> retries already spent on it.  Entries only live here between
         # the first failure and either a success or the retry limit.
         self._retry_counts: dict[str, int] = {}
+        # URLs the user cancelled while they ran - their result is a cancel,
+        # not a failure to retry.
+        self._user_cancelled: set[str] = set()
+        # The latest finished downloads, (time, url, label, combo, run), so a
+        # bug report shows what did work - and which failures a retry fixed.
+        self._recent_successes: deque = deque(maxlen=50)
         # Ensures the shutdown-when-done action fires at most once - until it
         # is cancelled, which re-arms it for the next batch.
         self._shutdown_initiated: bool = False
@@ -103,122 +141,19 @@ class DownloadManager(QtWidgets.QWidget):
         self._launch_timer.setSingleShot(True)
         self._launch_timer.timeout.connect(self._try_launch_downloads)
 
-        self._build_panels()
+        self._store.changed.connect(self._emit_counts)
 
     # ------------------------------------------------------------------
-    # UI
+    # State
     # ------------------------------------------------------------------
 
-    def _build_panels(self) -> None:
-        """Build the side-by-side 'Downloading' and 'Pending' list panels.
+    @property
+    def failed_store(self) -> FailedDownloadStore:
+        return self._store
 
-        Both use a QListView backed by a QStringListModel.  QListView only
-        renders the rows currently visible and, with uniform item sizes,
-        stays responsive even when the pending list holds well over a
-        thousand entries.
-        """
-        self._active_model = QtCore.QStringListModel(self)
-        self._pending_model = QtCore.QStringListModel(self)
-
-        self._active_header = QtWidgets.QLabel(f"⬇  {tr('Downloading ({count})', count=0)}")
-        self._active_header.setStyleSheet("font-size: 11px; font-weight: 600;")
-        self._pending_header = QtWidgets.QLabel(f"⏳  {tr('Pending ({count})', count=0)}")
-        self._pending_header.setStyleSheet("font-size: 11px; font-weight: 600;")
-
-        self._active_view = QtWidgets.QListView()
-        self._active_view.setModel(self._active_model)
-        self._pending_view = QtWidgets.QListView()
-        self._pending_view.setModel(self._pending_model)
-
-        # Rows are never shortened with "…": the delegate widens every row to
-        # the longest label and the view scrolls horizontally instead, so the
-        # full series/season/episode/status line stays readable.
-        self._active_delegate = _FullWidthDelegate(self._active_view)
-        self._pending_delegate = _FullWidthDelegate(self._pending_view)
-        self._active_view.setItemDelegate(self._active_delegate)
-        self._pending_view.setItemDelegate(self._pending_delegate)
-
-        for view in (self._active_view, self._pending_view):
-            view.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
-            view.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.NoSelection)
-            view.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
-            view.setUniformItemSizes(True)   # big perf win for long pending lists
-            view.setWordWrap(False)
-            view.setTextElideMode(QtCore.Qt.TextElideMode.ElideNone)
-            view.setHorizontalScrollMode(
-                QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel
-            )
-            view.setHorizontalScrollBarPolicy(
-                QtCore.Qt.ScrollBarPolicy.ScrollBarAsNeeded
-            )
-            view.setMinimumHeight(120)
-            view.setStyleSheet(
-                "QListView {"
-                " background-color: palette(base);"
-                " border: 1px solid palette(mid);"
-                " border-radius: 6px; padding: 2px; }"
-            )
-
-        active_col = QtWidgets.QVBoxLayout()
-        active_col.setSpacing(4)
-        active_col.addWidget(self._active_header)
-        active_col.addWidget(self._active_view)
-
-        pending_col = QtWidgets.QVBoxLayout()
-        pending_col.setSpacing(4)
-        pending_col.addWidget(self._pending_header)
-        pending_col.addWidget(self._pending_view)
-
-        panels = QtWidgets.QHBoxLayout(self)
-        panels.setContentsMargins(0, 0, 0, 0)
-        panels.setSpacing(12)
-        panels.addLayout(active_col)
-        panels.addLayout(pending_col)
-
-    # ------------------------------------------------------------------
-    # Public API
-    # ------------------------------------------------------------------
-
-    def enqueue(
-        self,
-        episodes: list[tuple],
-        supported_providers: list[str],
-        supported_languages: list[str],
-        language_codes: dict,
-        url_converter,
-    ) -> None:
-        """Queue every episode that isn't already downloaded, running, or pending.
-
-        *episodes* is the ``(url, series_name, season_label, ep_num, title)``
-        list produced by a site page's ``get_selected_urls()``.  The remaining
-        arguments are the site's provider/language context, stored alongside
-        each queued entry for the worker that eventually runs it.
-        """
-        # Skip episodes whose file already exists, or that are already running
-        # or queued, so nothing re-downloads or clutters the Pending panel.
-        existing = set(self._active_workers) | {item[0] for item in self._download_queue}
-        queued = 0
-        skipped = 0
-        for url, series_name, season_label, ep_num, title in episodes:
-            if url in existing:
-                continue
-            if is_already_downloaded(
-                self._settings, series_name, season_label, ep_num, title
-            ):
-                skipped += 1
-                continue
-            self._download_queue.append(
-                (url, series_name, season_label, ep_num, title,
-                 supported_providers, supported_languages,
-                 language_codes, url_converter)
-            )
-            existing.add(url)
-            queued += 1
-
-        if skipped:
-            print(f"[download] Skipped {skipped} already-downloaded episode(s)")
-        print(f"[download] Queued {queued} episode(s)…")
-        self._try_launch_downloads()
+    def counts(self) -> tuple[int, int, int]:
+        """``(downloading, pending, failed)``."""
+        return len(self._workers), len(self.pending_model), len(self._store)
 
     def pending_work(self) -> tuple[int, int]:
         """``(downloading, queued)`` - what would be lost by quitting now.
@@ -226,7 +161,195 @@ class DownloadManager(QtWidgets.QWidget):
         Exposed for the update flow, which restarts the app and so has to warn
         before throwing away downloads that are part-finished.
         """
-        return len(self._active_workers), len(self._download_queue)
+        return len(self._workers), len(self.pending_model)
+
+    def flush(self) -> None:
+        """Save the Failed list now (on close, before the process may exit hard)."""
+        self._store.flush()
+
+    def report_snapshot(self) -> dict:
+        """The queue as it is right now, for a bug report (F12)."""
+        now = time.time()
+        failed = self._store.records()
+        return {
+            "active": [
+                {
+                    "url": item.job.url,
+                    "label": item.job.label,
+                    "status": item.status,
+                    "seconds": now - (item.started or now),
+                }
+                for item in self.active_model.items()
+            ],
+            "pending_count": len(self.pending_model),
+            "pending": [self._queue_label(item) for item in self.pending_model.head(30)],
+            "retries": dict(self._retry_counts),
+            "recent_successes": [
+                {"time": when, "url": url, "label": label, "combo": combo, "run": run}
+                for when, url, label, combo, run in self._recent_successes
+            ],
+            "shutdown_scheduled": self._shutdown_popup is not None,
+            "failed_count": len(failed),
+            "failed_list": [
+                {
+                    "time": record.get("time", "?"),
+                    "label": (f"{record.get('series', '?')} - {record.get('season', '?')} "
+                              f"E{record.get('episode', '?')} - {record.get('title', '?')}"),
+                    "reason": failure_reasons.reason(record.get("reason", "")).title
+                              + (f" ({record['reason_detail']})" if record.get("reason_detail")
+                                 else ""),
+                    "url": record.get("url", "?"),
+                }
+                for record in failed[:_REPORTED_FAILED]
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # Queueing
+    # ------------------------------------------------------------------
+
+    def enqueue(self, episodes: list[tuple], context: SiteContext) -> EnqueueSummary:
+        """Queue every episode that isn't already downloaded, running, or pending.
+
+        *episodes* is the ``(url, series_name, season_label, ep_num, title)``
+        list produced by a site page's ``get_selected_urls()``; *context* is
+        the website they are from.  Queueing an episode takes an older
+        failure of it off the Failed list - that is being dealt with now.
+        """
+        existing = set(self._workers) | self.pending_model.urls()
+        items: list[QueuedItem] = []
+        downloaded = duplicates = 0
+        for url, series_name, season_label, ep_num, title in episodes:
+            if url in existing:
+                duplicates += 1
+                continue
+            if is_already_downloaded(self._settings, series_name, season_label, ep_num, title):
+                downloaded += 1
+                continue
+            items.append(QueuedItem(DownloadJob(url, series_name, season_label, ep_num,
+                                                title, context)))
+            existing.add(url)
+
+        self.pending_model.append(items)
+        if items:
+            self._store.remove_urls(item.job.url for item in items)
+        if downloaded:
+            print(f"[download] Skipped {downloaded} already-downloaded episode(s)")
+        print(f"[download] Queued {len(items)} episode(s)…")
+        self._try_launch_downloads()
+        return EnqueueSummary(len(items), downloaded, duplicates)
+
+    def remove_queued(self, urls) -> list[tuple[int, QueuedItem]]:
+        """Take episodes out of the queue; returns them for :meth:`restore_queued`."""
+        removed = self.pending_model.remove_urls(urls)
+        for _position, item in removed:
+            self._retry_counts.pop(item.job.url, None)
+        if removed:
+            print(f"[download] Removed {len(removed)} episode(s) from the queue")
+            self._emit_counts()
+        return removed
+
+    def clear_queue(self) -> list[tuple[int, QueuedItem]]:
+        """Empty the queue (running downloads go on); returns it for Undo."""
+        removed = self.pending_model.clear()
+        for _position, item in removed:
+            self._retry_counts.pop(item.job.url, None)
+        if removed:
+            print(f"[download] Cleared the queue ({len(removed)} episode(s))")
+            self._emit_counts()
+        return removed
+
+    def restore_queued(self, removed: list[tuple[int, QueuedItem]]) -> int:
+        """Undo :meth:`remove_queued` / :meth:`clear_queue`; returns how many came back.
+
+        Episodes queued or started again in the meantime are not doubled.
+        """
+        busy = set(self._workers) | self.pending_model.urls()
+        back = [(position, item) for position, item in removed if item.job.url not in busy]
+        for _position, item in back:
+            if item.retry:
+                self._retry_counts[item.job.url] = item.retry
+        self.pending_model.restore(back)
+        self._try_launch_downloads()
+        return len(back)
+
+    def cancel(self, url: str) -> bool:
+        """Stop a running download.  It goes onto the Failed list as cancelled."""
+        worker = self._workers.get(url)
+        if worker is None or url in self._user_cancelled:
+            return False
+        self._user_cancelled.add(url)
+        print(f"[download] Cancelling {url}")
+        worker.cancel()
+        self.active_model.update(url, cancelling=True)
+        return True
+
+    # ------------------------------------------------------------------
+    # The Failed list
+    # ------------------------------------------------------------------
+
+    def retry_failed(self, ids) -> RetrySummary:
+        """Queue failed downloads again - at the *front*, with fresh retries.
+
+        The user asked for these now, so they go before the rest of the queue.
+        A record is only left on the list when its website cannot download
+        right now (no provider or language enabled for it, or a site this
+        build no longer has); everything else is taken off - including ones
+        already downloaded or queued meanwhile.
+        """
+        records = [r for r in (self._store.get(i) for i in ids) if r is not None]
+        existing = set(self._workers) | self.pending_model.urls()
+        items: list[QueuedItem] = []
+        done: list[str] = []
+        downloaded = busy = unavailable = 0
+        blocked: set[str] = set()
+        for record in records:
+            url = record.get("url", "")
+            context = self._contexts.get(record.get("site", ""))
+            if context is None or not context.downloads_supported:
+                unavailable += 1
+                continue
+            if not (settings_manager.get_enabled_providers(self._settings, list(context.providers))
+                    and settings_manager.get_enabled_languages(self._settings,
+                                                               list(context.languages))):
+                unavailable += 1
+                blocked.add(context.site)
+                continue
+            if url in existing:
+                busy += 1
+                done.append(record["id"])
+                continue
+            job = DownloadJob(url, record.get("series", ""), record.get("season", ""),
+                              _episode_number(record), record.get("title", ""), context)
+            if is_already_downloaded(self._settings, job.series, job.season, job.episode,
+                                     job.title):
+                downloaded += 1
+                done.append(record["id"])
+                continue
+            self._retry_counts.pop(url, None)
+            items.append(QueuedItem(job))
+            existing.add(url)
+            done.append(record["id"])
+
+        self._store.remove(done)
+        self.pending_model.insert_front(items)
+        if items:
+            print(f"[download] Retrying {len(items)} failed episode(s) first")
+        self._try_launch_downloads()
+        return RetrySummary(len(items), downloaded, busy, unavailable, tuple(sorted(blocked)))
+
+    def retry_all_failed(self) -> RetrySummary:
+        return self.retry_failed([r["id"] for r in self._store.records()])
+
+    def dismiss_failed(self, ids) -> list[dict]:
+        """Take records off the Failed list; returns them for :meth:`restore_failed`."""
+        return self._store.remove(ids)
+
+    def clear_failed(self) -> list[dict]:
+        return self._store.clear()
+
+    def restore_failed(self, records: list[dict]) -> None:
+        self._store.restore(records)
 
     # ------------------------------------------------------------------
     # Worker lifecycle
@@ -267,7 +390,7 @@ class DownloadManager(QtWidgets.QWidget):
         max_concurrent = self._settings.get("simultaneous_downloads", 3)
         delay = self._download_delay()
 
-        while len(self._active_workers) < max_concurrent and self._download_queue:
+        while len(self._workers) < max_concurrent and len(self.pending_model):
             if self._last_start is not None:
                 remaining = delay - (time.monotonic() - self._last_start)
                 if remaining > 0:
@@ -277,8 +400,7 @@ class DownloadManager(QtWidgets.QWidget):
             if self._start_next():
                 self._last_start = time.monotonic()
 
-        self._update_active_view()
-        self._update_pending_view()
+        self._emit_counts()
 
     def _start_next(self) -> bool:
         """Pop the head of the queue and start a worker for it.
@@ -287,50 +409,128 @@ class DownloadManager(QtWidgets.QWidget):
         an already-running episode is dropped and returns False, so it does not
         consume a delay slot.
         """
-        item = self._download_queue.popleft()
-        url, series_name, season_label, ep_num, title, sp, sl, lc, uc = item
-
-        if url in self._active_workers:
+        item = self.pending_model.pop_front()
+        if item is None:
+            return False
+        job = item.job
+        if job.url in self._workers:
             return False  # already running (duplicate queue entry guard)
 
-        label = self._queue_label(item)
-        print(f"[download] Starting  {title!r}  ({season_label} E{episode_code(ep_num)})")
-        worker = EpisodeDownloadWorker(
-            url, series_name, season_label, ep_num, title,
-            self._settings, sp, sl,
-            language_codes=lc,
-            url_converter=uc,
-            parent=self,
-        )
+        print(f"[download] Starting  {job.title!r}  ({job.season} E{job.episode_code})")
+        worker = EpisodeDownloadWorker(job, self._settings, parent=self)
         worker.progress.connect(self._on_download_progress)
+        worker.progress_value.connect(self._on_progress_value)
         worker.download_finished.connect(self._on_worker_finished)
         # Delete the QThread object once it has truly finished (built-in
         # finished, fired after run() returns) so completed workers don't
         # pile up as children for the life of the session.
         worker.finished.connect(worker.deleteLater)
-        self._active_workers[url] = worker
-        self._active_labels[url] = label
-        self._active_status[url] = ""
-        self._active_items[url] = item
+        self._workers[job.url] = worker
+        self.active_model.add(ActiveItem(
+            job=job,
+            run=self._retry_counts.get(job.url, 0) + 1,
+            runs_allowed=self._failed_retry_limit() + 1,
+            started=time.time(),
+        ))
         worker.start()
         return True
 
-    def _on_worker_finished(self, url: str, success: bool, combo: str) -> None:
+    def _on_worker_finished(self, result: DownloadResult) -> None:
         """Slot called in the main thread when an EpisodeDownloadWorker finishes."""
-        worker = self._active_workers.pop(url, None)
-        item = self._active_items.pop(url, None)
-        self._active_labels.pop(url, None)
-        self._active_status.pop(url, None)
-        if success:
-            print(f"[download] ✓ {url} via {combo}")
+        url = result.url
+        self._workers.pop(url, None)
+        active = self.active_model.take(url)
+        job = active.job if active is not None else None
+        user_cancelled = url in self._user_cancelled
+        self._user_cancelled.discard(url)
+        # Which run of this episode just ended (1 = the first try) - read
+        # before a requeue below starts counting the next one.
+        run = self._retry_counts.get(url, 0) + 1
+
+        if result.success:
+            print(f"[download] ✓ {url} via {result.combo}")
             self._retry_counts.pop(url, None)
-        elif not self._requeue_failed(url, item, worker):
-            print(f"[download] ✗ {url} - no working combination found")
+            self._recent_successes.append(
+                (time.time(), url, job.label if job else url, result.combo, run))
+            # An older failure of this episode is history now.
+            self._store.remove_urls([url])
+        elif result.cancelled or user_cancelled:
             self._retry_counts.pop(url, None)
+            print(f"[download] Cancelled {url}")
+            if job is not None:
+                try:
+                    self._store.add(self._failed_record(job, result, run, "cancelled"))
+                except Exception:
+                    traceback.print_exc()
+        else:
+            requeued = job is not None and self._requeue_failed(job)
+            if not requeued:
+                print(f"[download] ✗ {url} - no working combination found")
+                self._retry_counts.pop(url, None)
+            # Recording must never stall the queue: whatever goes wrong in it,
+            # the launches below still happen.
+            if job is not None:
+                try:
+                    outcome = "retry queued" if requeued else "gave up"
+                    session_log.record_failure(self._report_record(job, result, run, outcome))
+                    if not requeued:
+                        record = self._store.add(self._failed_record(job, result, run, outcome))
+                        self.download_failed.emit(record)
+                except Exception:
+                    traceback.print_exc()
         self._try_launch_downloads()
         self._maybe_shutdown()
 
-    def _requeue_failed(self, url: str, item: tuple | None, worker) -> bool:
+    def _report_record(self, job: DownloadJob, result: DownloadResult, run: int,
+                       outcome: str) -> dict:
+        """What a failed attempt tried and why, as the bug report (F12) reads it.
+
+        The settings that mattered are stored as they were for this attempt:
+        users tend to change them before they report a problem.
+        """
+        site = job.site or site_mirrors.canonical(urlparse(job.url).hostname or "") or ""
+        settings = self._settings
+        return {
+            "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "build": version.BUILD,
+            "outcome": outcome,
+            "run": run,
+            "runs_allowed": self._failed_retry_limit() + 1,
+            "site": site,
+            "mirrors": site_mirrors.status(site) if site in site_mirrors.SITE_MIRRORS else [],
+            "url": job.url,
+            "series": job.series,
+            "season": job.season,
+            "episode": job.episode_code,
+            "title": job.title,
+            "output_path": result.output_path,
+            "tried": result.tried,
+            "settings": {key: settings.get(key) for key in (
+                "download_path", "max_quality", "min_quality", "simultaneous_downloads",
+                "download_delay", "failed_retries")},
+            "other_downloads_running": len(self._workers),
+            "attempts": list(result.attempts),
+            "error": result.error or result.folder_error,
+            "log": list(result.log),
+        }
+
+    def _failed_record(self, job: DownloadJob, result: DownloadResult, run: int,
+                       outcome: str) -> dict:
+        """A record for the Failed list: the report's, plus what the list needs."""
+        code, detail = failure_reasons.classify_result(result)
+        if outcome == "cancelled":
+            code, detail = "cancelled", ""
+        record = self._report_record(job, result, run, outcome)
+        record.update({
+            "id": new_id(),
+            "reason": code,
+            "reason_detail": detail,
+            "ep_num": job.episode,
+            "folder_error": result.folder_error,
+        })
+        return record
+
+    def _requeue_failed(self, job: DownloadJob) -> bool:
         """Put a failed episode back on the queue, if it has retries left.
 
         The entry goes on the *back* rather than straight back into a worker
@@ -339,63 +539,36 @@ class DownloadManager(QtWidgets.QWidget):
         of the queue has been worked through.  Returns True when the episode
         was requeued, so the caller knows not to report it as finally failed.
         """
-        if item is None:
-            return False
-        if worker is not None and worker.isInterruptionRequested():
-            # Cancelled on app close, not a genuine failure - and requeueing
-            # here would only refill a queue that is being torn down.
-            return False
-
         limit = self._failed_retry_limit()
-        used = self._retry_counts.get(url, 0)
+        used = self._retry_counts.get(job.url, 0)
         if used >= limit:
             return False
-
-        self._retry_counts[url] = used + 1
-        self._download_queue.append(item)
-        print(f"[download] ✗ {url} - failed, retry {used + 1}/{limit} queued at the back")
+        self._retry_counts[job.url] = used + 1
+        self.pending_model.append([QueuedItem(job, retry=used + 1, retry_limit=limit)])
+        print(f"[download] ✗ {job.url} - failed, retry {used + 1}/{limit} queued at the back")
         return True
 
     def _on_download_progress(self, url: str, message: str) -> None:
         print(f"[download] {message} ({url})")
-        if url in self._active_status:
-            self._active_status[url] = message.strip()
-            self._update_active_view()
+        self.active_model.update(url, status=message.strip())
 
-    # ------------------------------------------------------------------
-    # Panel updates
-    # ------------------------------------------------------------------
+    def _on_progress_value(self, url: str, percent: int) -> None:
+        self.active_model.update(url, percent=percent)
 
-    def _queue_label(self, item: tuple) -> str:
-        """One-line label for a queued or active episode.
+    def _emit_counts(self) -> None:
+        self.counts_changed.emit(*self.counts())
+
+    def _queue_label(self, item: QueuedItem) -> str:
+        """One-line label for a queued episode, as the bug report lists it.
 
         An episode that is only in the queue again because it failed carries a
-        ``(retry n/m)`` marker, so the panels show why a title the user watched
-        finish is back in the list.
+        ``(retry n/m)`` marker.
         """
-        url, series, season_label, ep_num, title, *_rest = item
-        label = f"{series} - {season_label} E{episode_code(ep_num)} - {title}"
-        retries = self._retry_counts.get(url, 0)
-        if retries:
+        label = item.job.label
+        if item.retry:
             label += "  " + tr("(retry {count}/{limit})",
-                               count=retries, limit=self._failed_retry_limit())
+                               count=item.retry, limit=item.retry_limit)
         return label
-
-    def _update_active_view(self) -> None:
-        items = []
-        for url in self._active_workers:
-            label = self._active_labels.get(url, url)
-            status = self._active_status.get(url, "")
-            items.append(f"{label} · {status}" if status else label)
-        self._active_delegate.update_width(items, self._active_view.fontMetrics())
-        self._active_model.setStringList(items)
-        self._active_header.setText(f"⬇ {tr('Downloading ({count})', count=len(items))}")
-
-    def _update_pending_view(self) -> None:
-        labels = [self._queue_label(item) for item in self._download_queue]
-        self._pending_delegate.update_width(labels, self._pending_view.fontMetrics())
-        self._pending_model.setStringList(labels)
-        self._pending_header.setText(f"⏳  {tr('Pending ({count})', count=len(labels))}")
 
     # ------------------------------------------------------------------
     # Shutdown-when-done
@@ -403,7 +576,7 @@ class DownloadManager(QtWidgets.QWidget):
 
     def _maybe_shutdown(self) -> None:
         """Shut the PC down once everything has finished, if the user enabled it."""
-        if self._active_workers or self._download_queue:
+        if self._workers or len(self.pending_model):
             return
         if not self._settings.get("shutdown_when_done", False):
             return

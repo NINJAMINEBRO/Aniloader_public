@@ -7,23 +7,41 @@ Downloads are organised on disk as::
 
     <download_path>/<Series Name>/<Season>/<Episode file>.mp4
 
-If a *url_converter* is supplied, it is called before each provider attempt
-to resolve the episode page URL into the provider-specific redirect URL.
-If it returns ``None`` (language/provider unavailable for this episode),
+If the job's site has a *url_converter*, it is called before each provider
+attempt to resolve the episode page URL into the provider-specific redirect
+URL.  If it returns ``None`` (language/provider unavailable for this episode),
 that combination is skipped silently.
+
+The worker reports to the GUI thread through signals only, and ends with one
+immutable :class:`~download_jobs.DownloadResult` - nothing reads the worker's
+own attributes across threads.
 """
 
+import copy
 import os
 import re
 import shutil
 import threading
+import time
+import traceback
+from itertools import count
 from PySide6 import QtCore
 
+import session_log
 import settings_manager
 import downloader_mapper
 from downloaders import common
 from app_paths import base_dir
+from download_jobs import DownloadJob, DownloadResult, episode_code
 from i18n import tr
+
+# Numbers this session's download attempts, so the log lines of two attempts at
+# the same episode (a retry) can be told apart.
+_RUN_IDS = count(1)
+
+# Most combinations kept per attempt for the bug report.  A full sweep over
+# every language, quality and provider rarely comes near it.
+_MAX_RECORDED_COMBINATIONS = 200
 
 
 def _safe_filename(name: str) -> str:
@@ -45,21 +63,6 @@ def _season_number(season_label: str) -> int:
     """
     match = re.match(r"\s*season\s+(\d+)", season_label, re.IGNORECASE)
     return int(match.group(1)) if match else 0
-
-
-def episode_code(ep_num: "int | float") -> str:
-    """The episode number as written after the "E": ``7`` → ``"07"``.
-
-    animepahe numbers its recaps and specials between the episodes they follow
-    (``12.5``); those keep their fraction - ``"12.5"`` - so the file sorts right
-    after episode 12 instead of overwriting it.
-    """
-    if isinstance(ep_num, float):
-        if not ep_num.is_integer():
-            whole, fraction = str(ep_num).split(".", 1)
-            return f"{int(whole):02d}.{fraction}"
-        ep_num = int(ep_num)
-    return f"{ep_num:02d}"
 
 
 def episode_dir_and_name(settings: dict, series_name: str, season_label: str,
@@ -112,6 +115,11 @@ def _ffmpeg_available() -> bool:
     return any((base_dir() / name).is_file() for name in ("ffmpeg.exe", "ffmpeg"))
 
 
+# Progress updates are sent at most this often (seconds), and only when the
+# whole percentage changed: a fast local copy reports thousands of times.
+_PROGRESS_INTERVAL = 0.25
+
+
 class EpisodeDownloadWorker(QtCore.QThread):
     """Attempts to download one episode by cycling Language → Quality → Provider.
 
@@ -119,79 +127,83 @@ class EpisodeDownloadWorker(QtCore.QThread):
     -------
     progress(url, message)
         Fired on each provider attempt or skip.
-    download_finished(url, success, winning_combo)
-        Fired once when all combinations have been tried.
-        On success ``winning_combo`` is a human-readable string like
-        ``"German Dub / 1080p / VOE"``; on failure it is an empty string.
+    progress_value(url, percent)
+        How far the current transfer is, 0-100, or -1 while that is unknown
+        (finding a stream, or a host that does not say how big it is).
+    download_finished(result)
+        Fired once, with a :class:`DownloadResult`, when the episode was
+        downloaded, every combination failed, or the worker was cancelled.
+        On success ``result.combo`` is a human-readable string like
+        ``"German Dub / 1080p / VOE"``.
     """
 
-    progress = QtCore.Signal(str, str)                 # (url, status_message)
-    download_finished = QtCore.Signal(str, bool, str)  # (url, success, combo)
+    progress = QtCore.Signal(str, str)        # (url, status_message)
+    progress_value = QtCore.Signal(str, int)  # (url, percent or -1)
+    download_finished = QtCore.Signal(object)  # DownloadResult
 
-    def __init__(
-        self,
-        url: str,
-        series_name: str,
-        season_label: str,
-        ep_num: int,
-        title: str,
-        settings_state: dict,
-        supported_providers: list[str],
-        supported_languages: list[str],
-        language_codes: dict[str, str] | None = None,
-        url_converter=None,
-        parent=None,
-    ):
+    def __init__(self, job: DownloadJob, settings_state: dict, parent=None):
         """
         Parameters
         ----------
-        url:
-            Episode page URL (e.g. an aniworld.to episode URL).
-        series_name:
-            Human-readable series name used as the top-level download folder.
-        season_label:
-            Human-readable season name used as the season sub-folder and in
-            the output filename.
-        ep_num:
-            Episode number within the season, used in the filename.
-        title:
-            Episode title, used in the filename.
+        job:
+            The episode, and the website context it is downloaded with: the
+            supported providers and languages in priority order, the site's
+            language codes, and its optional ``url_converter`` - a callable
+            ``(episode_url, lang_code, provider) -> str | None`` turning the
+            episode page URL into a provider redirect URL.  Without one the
+            episode URL is passed to the downloader directly.
         settings_state:
             Shared settings dict (read-only inside the thread).
-        supported_providers:
-            Provider names this site supports, in priority order.
-        supported_languages:
-            Language names this site supports, in priority order.
-        language_codes:
-            Optional mapping from display name → site-internal code, e.g.
-            ``{"German Dub": "1"}``.  Used when calling *url_converter*.
-        url_converter:
-            Optional callable ``(episode_url, lang_code, provider) -> str | None``.
-            Converts the episode page URL to a provider redirect URL.
-            When ``None``, the episode URL is passed directly to the downloader
-            (useful for sites where the episode URL *is* the provider URL).
         """
         super().__init__(parent)
-        self._url = url
-        self._series_name = series_name
-        self._season_label = season_label
-        self._ep_num = ep_num
-        self._title = title
+        context = job.context
+        self._url = job.url
+        self._series_name = job.series
+        self._season_label = job.season
+        self._ep_num = job.episode
+        self._title = job.title
         self._settings = settings_state
-        self._supported_providers = supported_providers
-        self._supported_languages = supported_languages
-        self._language_codes = language_codes or {}
-        self._url_converter = url_converter
+        self._supported_providers = list(context.providers)
+        self._supported_languages = list(context.languages)
+        self._language_codes = dict(context.language_codes or {})
+        self._url_converter = context.url_converter
+        # Last percentage sent and when, for throttling progress_value.
+        self._last_percent: int | None = None
+        self._last_progress_at = 0.0
         # Set to this thread's id once run() starts; used by cancel() to kill
         # an in-flight ffmpeg/ffprobe in the correct thread.
         self._tid: int | None = None
+
+        # What this attempt tried and how each combination ended, for the bug
+        # report and the Failed list.  English whatever the interface
+        # language; copied into the DownloadResult when the run ends.
+        self.log_tag = (f"dl{next(_RUN_IDS)} {job.series[:24]} "
+                        f"S{_season_number(job.season):02d}E{job.episode_code}")
+        self.attempts: list[dict] = []
+        # The enabled languages, qualities and providers that were tried.
+        self.tried: dict = {}
+        self.output_path = ""
+        # Why the attempt failed when no single combination says so (a crash,
+        # ffmpeg missing, nothing enabled).
+        self.error = ""
+        # Set when the episode's folder could not be created.
+        self.folder_error = ""
+        # Everything this attempt's thread printed or noted (session_log).
+        self.captured_log: list[str] = []
+        self._started = time.monotonic()
+        # (language, provider) pairs already recorded as having no link - the
+        # answer is the same for every quality, so it is recorded once.
+        self._no_link_seen: set[tuple[str, str]] = set()
+        # (provider, error) of link lookups whose traceback is in the log: a
+        # lookup that fails the same way for every quality is shown in full once.
+        self._lookup_errors_seen: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------
     # Cancellation
     # ------------------------------------------------------------------
 
     def cancel(self) -> None:
-        """Request a clean stop (called from the GUI thread, e.g. on app close).
+        """Request a clean stop (from the GUI thread: Cancel, or the app closing).
 
         Sets the interruption flag so the combo loop bails out at its next
         check, and terminates any ffmpeg/ffprobe currently running in this
@@ -210,18 +222,80 @@ class EpisodeDownloadWorker(QtCore.QThread):
         self._tid = threading.get_ident()
         # A recycled thread id must not inherit a previous worker's cancel flag.
         common.clear_cancel(self._tid)
+        self._started = time.monotonic()
+        # Whatever moves the bytes in this thread reports its progress here.
+        common.set_progress_listener(self._on_transfer_progress)
 
+        success, combo = False, ""
+        session_log.begin_capture(self.log_tag)
+        try:
+            session_log.note(
+                f"[download] start: {self._series_name} - {self._season_label} "
+                f"E{episode_code(self._ep_num)} - {self._title} ({self._url})"
+            )
+            success, combo = self._download()
+        except Exception:
+            # Whatever went wrong, the episode must not hang under "Downloading"
+            # holding a slot: it counts as a failed attempt and the queue moves on.
+            self.error = traceback.format_exc()
+            session_log.note(self.error)
+            session_log.record_error(self.error)
+            print(f"[download] ✗ unexpected error while downloading {self._url} "
+                  "(details in the log)")
+        finally:
+            session_log.note(
+                f"[download] {'finished' if success else 'failed'} after "
+                f"{time.monotonic() - self._started:.1f}s"
+            )
+            self.captured_log = session_log.end_capture()
+            common.set_progress_listener(None)
+            # Copies, so the result shares nothing with this thread.
+            result = DownloadResult(
+                url=self._url,
+                success=success,
+                combo=combo,
+                cancelled=not success and self.isInterruptionRequested(),
+                error=self.error,
+                folder_error=self.folder_error,
+                output_path=self.output_path,
+                tried=copy.deepcopy(self.tried),
+                attempts=tuple(dict(entry) for entry in self.attempts),
+                log=tuple(self.captured_log),
+                seconds=time.monotonic() - self._started,
+            )
+            self.download_finished.emit(result)
+
+    def _on_transfer_progress(self, fraction: float | None) -> None:
+        """Pass a transfer's progress on to the GUI, a few times a second at most.
+
+        Called in this worker's thread by downloaders.common.  The start of a
+        transfer (None → -1) and its end (100) always go through.
+        """
+        percent = -1 if fraction is None else int(fraction * 100)
+        if percent == self._last_percent:
+            return
+        now = time.monotonic()
+        boundary = percent in (-1, 100) or self._last_percent in (None, -1)
+        if not boundary and now - self._last_progress_at < _PROGRESS_INTERVAL:
+            return
+        self._last_percent = percent
+        self._last_progress_at = now
+        self.progress_value.emit(self._url, percent)
+
+    def _download(self) -> tuple[bool, str]:
+        """Try every enabled combination; ``(True, combo)`` for the first that works."""
         # ffmpeg is required to mux every download.  Check once up front so we
         # fail fast with a clear message instead of re-resolving the stream URL
         # for every language/quality/provider combination only to hit the same
         # missing-ffmpeg wall each time.
         if not _ffmpeg_available():
+            self.error = "ffmpeg was not found - neither next to the program nor on the PATH"
+            session_log.note(f"[download] {self.error}")
             self.progress.emit(
                 self._url,
                 tr("ffmpeg not found - install it and add it to your PATH, then retry"),
             )
-            self.download_finished.emit(self._url, False, "")
-            return
+            return False, ""
 
         enabled_languages = settings_manager.get_enabled_languages(
             self._settings, self._supported_languages
@@ -230,6 +304,15 @@ class EpisodeDownloadWorker(QtCore.QThread):
             self._settings, self._supported_providers
         )
         available_qualities = settings_manager.get_available_qualities(self._settings)
+        self.tried = {
+            "languages": enabled_languages,
+            "qualities": available_qualities,
+            "providers": enabled_providers,
+        }
+        if not (enabled_languages and enabled_providers and available_qualities):
+            self.error = ("nothing to try: none of this website's languages or providers "
+                          "is enabled in Settings")
+            session_log.note(f"[download] {self.error}")
 
         # Resolve the destination via the shared helper so it always matches
         # the main-menu "already downloaded" check.
@@ -237,21 +320,26 @@ class EpisodeDownloadWorker(QtCore.QThread):
             self._settings, self._series_name, self._season_label,
             self._ep_num, self._title,
         )
+        self.output_path = os.path.join(download_path, file_name)
 
         # Last-ditch guard: if the file appeared since it was queued (e.g. a
         # parallel download of the same title from another site), skip it.
-        if os.path.exists(os.path.join(download_path, file_name)):
+        if os.path.exists(self.output_path):
             self.progress.emit(self._url, "  ↳ " + tr("already downloaded - skipping"))
-            self.download_finished.emit(self._url, True, "already downloaded")
-            return
+            return True, "already downloaded"
 
         try:
             os.makedirs(download_path, exist_ok=True)
         except OSError as exc:
+            # Every combination would only fail writing the file, after
+            # finding a stream for nothing - so stop right here.
+            self.folder_error = f"could not create the folder {download_path!r}: {exc}"
+            session_log.note(f"[download] {self.folder_error}")
             self.progress.emit(self._url, "  ↳ " + tr(
                 "could not create folder {folder}: {error}",
                 folder=repr(download_path), error=exc,
             ))
+            return False, ""
 
         for language in enabled_languages:
             # Resolve the display name to the site-internal language code.
@@ -263,15 +351,31 @@ class EpisodeDownloadWorker(QtCore.QThread):
                     # Stop promptly when a shutdown/cancel has been requested,
                     # before doing any more network work or launching ffmpeg.
                     if self.isInterruptionRequested():
-                        self.download_finished.emit(self._url, False, "")
-                        return
+                        session_log.note("[download] cancelled")
+                        return False, ""
 
                     # --- URL conversion -----------------------------------
                     if self._url_converter is not None:
-                        provider_url = self._url_converter(self._url, lang_code, provider)
+                        started = time.monotonic()
+                        try:
+                            provider_url = self._url_converter(self._url, lang_code, provider)
+                        except Exception as exc:
+                            # A crashing lookup costs this combination only.
+                            if (provider, repr(exc)) not in self._lookup_errors_seen:
+                                self._lookup_errors_seen.add((provider, repr(exc)))
+                                session_log.note_exception(
+                                    f"[download] looking up the {provider} link raised:")
+                            self._attempt(language, None, provider, "link lookup error",
+                                          seconds=time.monotonic() - started, error=repr(exc))
+                            self.progress.emit(self._url, "  ↳ " + tr(
+                                "error with {provider}: {error}", provider=provider, error=exc,
+                            ))
+                            continue
                         if provider_url is None:
                             # This language/provider combo doesn't exist for
                             # this episode - skip without counting as a failure.
+                            self._attempt(language, None, provider, "no link",
+                                          seconds=time.monotonic() - started)
                             self.progress.emit(
                                 self._url,
                                 "  ↳ " + tr("skipped: {language} / {provider} not available",
@@ -287,20 +391,68 @@ class EpisodeDownloadWorker(QtCore.QThread):
                         "Trying {combination}",
                         combination=f"{tr(language)} / {quality} / {provider}",
                     ))
+                    # A new combination starts from nothing.
+                    self._on_transfer_progress(None)
 
+                    started = time.monotonic()
+                    error = ""
                     try:
                         success = downloader_mapper.map(
                             provider, provider_url, download_path, file_name, quality
                         )
                     except Exception as exc:
+                        session_log.note_exception(f"[download] {provider} raised:")
+                        error = repr(exc)
                         self.progress.emit(self._url, "  ↳ " + tr(
                             "error with {provider}: {error}", provider=provider, error=exc,
                         ))
                         success = False
 
+                    self._attempt(
+                        language, quality, provider,
+                        "downloaded" if success else ("error" if error else "failed"),
+                        seconds=time.monotonic() - started, error=error,
+                        hoster_url=provider_url,
+                    )
                     if success:
-                        self.download_finished.emit(self._url, True, combo)
-                        return
+                        return True, combo
 
         # All combinations exhausted without a successful download
-        self.download_finished.emit(self._url, False, "")
+        return False, ""
+
+    def _attempt(self, language: str, quality: str | None, provider: str, result: str,
+                 *, seconds: float | None = None, error: str = "",
+                 hoster_url: str | None = None) -> None:
+        """Remember how one combination ended, for the bug report (in English).
+
+        *quality* is None for a link lookup, which does not depend on it - and
+        a "no link" answer is recorded once per language and provider instead
+        of once per quality.
+        """
+        if result == "no link":
+            if (language, provider) in self._no_link_seen:
+                return
+            self._no_link_seen.add((language, provider))
+
+        entry = {
+            "at": round(time.monotonic() - self._started, 1),
+            "language": language,
+            "quality": quality,
+            "provider": provider,
+            "result": result,
+        }
+        if seconds is not None:
+            entry["seconds"] = round(seconds, 1)
+        if error:
+            entry["error"] = error
+        if hoster_url:
+            entry["hoster_url"] = hoster_url
+        if len(self.attempts) < _MAX_RECORDED_COMBINATIONS:
+            self.attempts.append(entry)
+
+        took = f" after {seconds:.1f}s" if seconds is not None else ""
+        session_log.note(
+            f"[download] {language} / {quality or 'any quality'} / {provider}: {result}{took}"
+            + (f" - {error}" if error else "")
+            + (f" - {hoster_url}" if hoster_url else "")
+        )

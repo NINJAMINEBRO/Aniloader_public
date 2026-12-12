@@ -4,6 +4,7 @@ from bs4 import BeautifulSoup
 import json
 import threading
 
+import session_log
 from downloaders import common
 
 PATTERNS = [compile(r"'hls': '(?P<url>.+)'"),
@@ -15,7 +16,7 @@ PATTERNS = [compile(r"'hls': '(?P<url>.+)'"),
 # URL and the master-playlist URL respectively.  Guarded by a lock because
 # downloads run in concurrent QThreads.
 _hls_master_cache: dict[str, str | None] = {}
-_variants_cache: dict[str, dict[str, str]] = {}
+_variants_cache: dict[str, dict[str, common.HlsVariant]] = {}
 _cache_lock = threading.Lock()
 
 
@@ -41,6 +42,10 @@ _BLOCK_MARKERS = (
 def _dbg(msg: str) -> None:
     if _DEBUG:
         print(f"[VOE:T{threading.get_ident() % 100000}] {msg}")
+    else:
+        # Not shown, but kept for bug reports: VOE is the main provider, and
+        # this trace is what tells a block page from a missing quality.
+        session_log.note(f"[VOE] {msg}")
 
 
 def _describe_response(resp) -> str:
@@ -227,17 +232,23 @@ def _get_hls_master(provider_url: str) -> str | None:
     return master
 
 
-def _get_variants(master_url: str) -> dict[str, str]:
-    """Fetch and parse *master_url* into ``{tier: url}`` (cached)."""
+def _get_variants(master_url: str) -> dict[str, common.HlsVariant]:
+    """Fetch and parse *master_url* into ``{tier: HlsVariant}`` (cached).
+
+    VOE's masters keep the sound in a separate audio rendition, so each
+    variant normally comes with an ``audio_url``.
+    """
     with _cache_lock:
         if master_url in _variants_cache:
             return _variants_cache[master_url]
 
-    variants: dict[str, str] = {}
+    variants: dict[str, common.HlsVariant] = {}
     try:
         resp = common.http_get(master_url)
         variants = common.parse_hls_master(resp.text, master_url)
-        _dbg(f"  variant fetch -> {_describe_response(resp)}; tiers={sorted(variants)}")
+        separate = sorted(tier for tier, v in variants.items() if v.audio_url)
+        _dbg(f"  variant fetch -> {_describe_response(resp)}; tiers={sorted(variants)}, "
+             f"separate audio={separate}")
     except Exception as exc:
         variants = {}
         _dbg(f"  variant fetch FAILED: {exc!r}")
@@ -253,8 +264,17 @@ def _get_variants(master_url: str) -> dict[str, str]:
     return variants
 
 
-def _resolve_target_url(url: str, quality: str | None) -> str | None:
-    """Resolve the exact stream URL to hand ffmpeg for the requested *quality*.
+def _single(link: str | None) -> common.HlsVariant | None:
+    """*link* - a direct mp4 or a whole playlist - as an ``HlsVariant``.
+
+    Its sound is in the link itself (ffmpeg picks a master playlist's audio
+    rendition on its own), so there is no separate audio to add.
+    """
+    return common.HlsVariant(link) if link else None
+
+
+def _resolve_target_url(url: str, quality: str | None) -> common.HlsVariant | None:
+    """Resolve the exact stream to hand ffmpeg for the requested *quality*.
 
     Returns ``None`` to signal "this quality isn't available from VOE" so the
     caller (the download worker) can fall back to the next lower tier.
@@ -262,7 +282,7 @@ def _resolve_target_url(url: str, quality: str | None) -> str | None:
     # No specific tier requested → original behaviour (single direct stream).
     if not quality:
         _dbg(f"resolve url={url} quality=<none>")
-        return find_content_url(url)
+        return _single(find_content_url(url))
 
     _dbg(f"resolve url={url} quality={quality}")
     master = _get_hls_master(url)
@@ -272,25 +292,29 @@ def _resolve_target_url(url: str, quality: str | None) -> str | None:
             # Master playlist with multiple renditions - pick the exact tier.
             target = variants.get(quality)
             if target:
-                _dbg(f"  -> selected {quality}")
+                _dbg(f"  -> selected {quality}"
+                     + (" + its separate audio" if target.audio_url else ""))
             else:
                 _dbg(f"  -> {quality} not in master (have {sorted(variants)}); worker falls back")
             return target  # None ⇒ tier unavailable, try next
         # m3u8 but a single-quality media playlist → only one stream exists.
         _dbg("  -> single-quality media playlist; handing master to ffmpeg")
-        return master
+        return _single(master)
 
     # VOE only offers one (mp4) stream; quality can't be chosen, so use it.
     target = find_content_url(url)
     _dbg(f"  -> mp4 fallback: {'got URL' if target else 'NOTHING - VOE failed for this episode'}")
-    return target
+    return _single(target)
 
 
 def download(url, download_path, file_name, quality=None):
-    target_url = _resolve_target_url(url, quality)
-    if not target_url:
+    target = _resolve_target_url(url, quality)
+    if not target:
         # Either nothing resolved, or the requested quality tier isn't offered
         # for this stream - report failure so the worker tries the next tier.
         _dbg(f"download returning False (no target) quality={quality}")
         return False
-    return common.run_ffmpeg(target_url, download_path, file_name)
+    # The variant alone would be video only when its sound is a separate
+    # rendition, so that is muxed in as a second input.
+    return common.run_ffmpeg(target.url, download_path, file_name,
+                             audio_url=target.audio_url)

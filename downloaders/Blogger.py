@@ -47,11 +47,6 @@ _RPC_ID = "WcwnYd"
 # streamingData block the dimensions normally come from.
 _ITAG_HEIGHTS = {18: 360, 22: 720, 37: 1080, 59: 480}
 
-# Size of one ranged request.  Chunks this size come down at full speed; see the
-# module docstring for why the file is not fetched in one go.
-_CHUNK_SIZE = 10 * 1024 * 1024
-_CHUNK_TIMEOUT = 60
-
 # How long resolved stream URLs are reused.  They stay valid for hours, but the
 # worker only needs them for the few minutes it spends on one episode.
 _STREAMS_TTL = 600.0
@@ -195,49 +190,6 @@ def _forget(player_url: str) -> None:
 
 
 # ----------------------------------------------------------------------
-# Chunked download
-# ----------------------------------------------------------------------
-
-def _total_size(resp) -> int | None:
-    """The full file size from a 206 response's ``Content-Range``, or None."""
-    content_range = resp.headers.get("Content-Range", "")
-    total = content_range.rsplit("/", 1)[-1] if "/" in content_range else ""
-    return int(total) if total.isdigit() else None
-
-
-def _fetch_file(stream_url: str, path: str) -> bool:
-    """Download *stream_url* to *path* as a run of ranged requests.
-
-    True only when every byte the server announced arrived, so a transfer cut
-    short is never passed off as a finished episode.
-    """
-    total = None
-    position = 0
-    with open(path, "wb") as out:
-        while total is None or position < total:
-            if common.is_cancelled():
-                return False
-            resp = common.http_get(
-                stream_url,
-                headers={**common.HEADERS,
-                         "Range": f"bytes={position}-{position + _CHUNK_SIZE - 1}"},
-                timeout=_CHUNK_TIMEOUT,
-            )
-            if resp.status_code == 200:
-                # The range was ignored and the whole file sent at once.
-                out.write(resp.content)
-                return bool(resp.content)
-            if resp.status_code != 206 or not resp.content:
-                return False
-            total = _total_size(resp) or total
-            out.write(resp.content)
-            position += len(resp.content)
-            if total is None:
-                return False  # no size to check against - don't guess
-    return position == total
-
-
-# ----------------------------------------------------------------------
 # Public entry point
 # ----------------------------------------------------------------------
 
@@ -262,7 +214,9 @@ def download(url, download_path, file_name, quality=None):
         os.makedirs(download_path, exist_ok=True)
         part_path = os.path.join(download_path, file_name + ".part.mp4")
         try:
-            if not _fetch_file(target, part_path):
+            # A run of ranged requests - see the module docstring for why the
+            # file is not fetched in one go.
+            if not common.fetch_ranged(target, part_path):
                 _forget(url)
                 return False
             # Remux the finished MP4 locally: fast, and a file ffmpeg can't

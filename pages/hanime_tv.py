@@ -21,6 +21,7 @@ from PySide6 import QtWidgets, QtCore
 
 import hanime_series
 from i18n import tr
+from ui.style_utils import set_role
 
 # The hostname this page handles (without www.)
 HOSTNAME = "hanime.tv"
@@ -69,11 +70,11 @@ class HanimeTvContent(QtWidgets.QWidget):
         self.title_label = QtWidgets.QLabel()
         self.title_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.title_label.setWordWrap(True)
-        self.title_label.setStyleSheet("font-size: 14px; font-weight: bold;")
+        set_role(self.title_label, "subtitle")
 
         self.status_label = QtWidgets.QLabel()
         self.status_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.status_label.setStyleSheet("color: gray; font-size: 11px;")
+        set_role(self.status_label, "caption")
 
         from_label = QtWidgets.QLabel(tr("From:"))
         to_label = QtWidgets.QLabel(tr("To:"))

@@ -1,5 +1,7 @@
 from PySide6 import QtCore
 
+import session_log
+
 
 class TitleFetcher(QtCore.QThread):
     """Fetches all titles for one site in a background thread.
@@ -22,6 +24,7 @@ class TitleFetcher(QtCore.QThread):
             get_anikototv_titles,
             get_hanime_titles,
             get_animepahe_titles,
+            get_reanime_titles,
         )
 
         result: dict[str, list[str]] = {}
@@ -36,6 +39,8 @@ class TitleFetcher(QtCore.QThread):
                 result = get_hanime_titles()
             elif self._site == "animepahe.ch":
                 result = get_animepahe_titles()
+            elif self._site == "reanime.cz":
+                result = asyncio.run(get_reanime_titles())
             elif self._site == "anikototv.to":
                 raw = asyncio.run(get_anikototv_titles())
                 # hrefs in anikototv are relative - make them absolute
@@ -45,5 +50,6 @@ class TitleFetcher(QtCore.QThread):
                 }
         except Exception as exc:
             print(f"[TitleFetcher] {self._site}: {exc}")
+            session_log.note_exception(f"[TitleFetcher] {self._site} traceback:")
 
         self.titles_ready.emit(self._site, result)

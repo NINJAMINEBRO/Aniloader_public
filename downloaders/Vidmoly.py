@@ -24,7 +24,7 @@ _REFERER = "https://vidmoly.to/"
 # Per-process caches so the worker's quality loop doesn't re-resolve the same
 # embed page / master playlist once per tier.
 _master_cache: dict[str, str | None] = {}
-_variants_cache: dict[str, dict[str, str]] = {}
+_variants_cache: dict[str, dict[str, common.HlsVariant]] = {}
 _cache_lock = threading.Lock()
 
 
@@ -58,13 +58,13 @@ def _get_master(url: str) -> str | None:
     return master
 
 
-def _get_variants(master_url: str) -> dict[str, str]:
-    """Fetch and parse *master_url* into ``{tier: url}`` (cached)."""
+def _get_variants(master_url: str) -> dict[str, common.HlsVariant]:
+    """Fetch and parse *master_url* into ``{tier: HlsVariant}`` (cached)."""
     with _cache_lock:
         if master_url in _variants_cache:
             return _variants_cache[master_url]
 
-    variants: dict[str, str] = {}
+    variants: dict[str, common.HlsVariant] = {}
     try:
         text = common.http_get(master_url, headers=_headers()).text
         variants = common.parse_hls_master(text, master_url)
@@ -82,21 +82,25 @@ def find_content_url(url: str) -> str | None:
     return _get_master(url)
 
 
-def _resolve_target_url(url: str, quality: str | None) -> str | None:
+def _resolve_target_url(url: str, quality: str | None) -> common.HlsVariant | None:
     master = _get_master(url)
     if not master:
         return None
     if not quality:
-        return master
+        # The whole master: ffmpeg picks its audio itself.
+        return common.HlsVariant(master)
     variants = _get_variants(master)
     if variants:
         return variants.get(quality)  # None ⇒ tier unavailable, try next
     # Single-quality media playlist (no renditions).
-    return master
+    return common.HlsVariant(master)
 
 
 def download(url, download_path, file_name, quality=None):
     target = _resolve_target_url(url, quality)
     if not target:
         return False
-    return common.run_ffmpeg(target, download_path, file_name, referer=_REFERER)
+    # Vidmoly's variants carry their own sound today; should a master ever
+    # list it as a separate rendition, that is muxed in as a second input.
+    return common.run_ffmpeg(target.url, download_path, file_name, referer=_REFERER,
+                             audio_url=target.audio_url)

@@ -31,6 +31,7 @@ from time import monotonic
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from i18n import tr
+from ui.style_utils import set_role, set_variant
 
 # Win32 constants for SetWindowPos.
 _HWND_TOPMOST = -1
@@ -166,29 +167,24 @@ class ShutdownPopup(QtWidgets.QWidget):
 
         heading = QtWidgets.QLabel(tr("All downloads are finished."))
         heading.setAlignment(center)
-        heading.setStyleSheet("font-size: 13px;")
+        set_role(heading, "subtitle")
 
         self._countdown = QtWidgets.QLabel()
         self._countdown.setAlignment(center)
-        self._countdown.setStyleSheet("font-size: 18px; font-weight: 600; color: #e67e22;")
+        set_role(self._countdown, "countdown")
 
         cancel_button = QtWidgets.QPushButton(tr("Cancel shutdown"))
         cancel_button.setFocusPolicy(QtCore.Qt.FocusPolicy.NoFocus)
         cancel_button.setCursor(QtCore.Qt.CursorShape.PointingHandCursor)
         cancel_button.setMinimumSize(220, 38)
         # The green of the ON toggles: the button that keeps things as they are.
-        cancel_button.setStyleSheet(
-            "QPushButton { font-size: 13px; font-weight: 600; color: white;"
-            " background-color: #166034; border: 1px solid #27ae60;"
-            " border-radius: 4px; padding: 6px 18px; }"
-            "QPushButton:hover { background-color: #1d7a43; }"
-        )
+        set_variant(cancel_button, "solid-success")
         cancel_button.clicked.connect(lambda _checked=False: self.cancel_requested.emit())
 
         self._hint = QtWidgets.QLabel(tr("Closing this window lets the shutdown go ahead."))
         self._hint.setAlignment(center)
         self._hint.setWordWrap(True)
-        self._hint.setStyleSheet("color: gray; font-size: 11px;")
+        set_role(self._hint, "caption")
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(28, 22, 28, 18)
@@ -224,7 +220,7 @@ class ShutdownPopup(QtWidgets.QWidget):
         """Say the shutdown could not be cancelled, and how to stop it by hand."""
         self._hint.setText(tr("Could not cancel the shutdown - run {command} to stop it.",
                               command=command))
-        self._hint.setStyleSheet("color: #e74c3c; font-size: 11px;")
+        set_role(self._hint, "error")
         # The message can wrap onto more lines than the hint it replaces.
         self.adjustSize()
 

@@ -6,6 +6,8 @@ Each branch imports its provider module lazily and forwards the request;
 providers without a real implementation yet return False immediately.
 """
 
+import session_log
+
 
 def map(provider: str, url: str, download_path: str, file_name: str, quality: str | None = None) -> bool:
     """Route *url* to the downloader for *provider* and return success.
@@ -45,6 +47,7 @@ def map(provider: str, url: str, download_path: str, file_name: str, quality: st
 
         if provider == "Filemoon":
             from downloaders import Filemoon  # noqa: F401 - not implemented
+            session_log.note("[downloader_mapper] Filemoon is not implemented yet - it always fails")
             return False
 
         if provider == "Vidoza":
@@ -61,6 +64,11 @@ def map(provider: str, url: str, download_path: str, file_name: str, quality: st
         if provider == "Hanime":
             from downloaders import Hanime
             result = Hanime.download(url, download_path, file_name, quality=quality)
+            return result is not False
+
+        if provider == "Flixcloud":
+            from downloaders import Flixcloud
+            result = Flixcloud.download(url, download_path, file_name, quality=quality)
             return result is not False
 
         if provider == "Kiwi-Stream":
@@ -82,6 +90,8 @@ def map(provider: str, url: str, download_path: str, file_name: str, quality: st
 
     except Exception as exc:
         print(f"[downloader_mapper] {provider} raised an error: {exc}")
+        # The console gets the one-liner; the bug report gets where it came from.
+        session_log.note_exception(f"[downloader_mapper] {provider} traceback:")
         return False
 
     print(f"[downloader_mapper] Unknown provider: {provider!r}")

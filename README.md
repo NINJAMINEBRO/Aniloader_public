@@ -64,6 +64,62 @@ deleted and can simply be queued again afterwards.
 
 If the check cannot reach GitHub nothing is shown at all, the program just carries on.
 
+Below the search bar are your downloads, split into 3 tabs: Downloading, Pending and Failed,
+
+each with the number of episodes in it.
+
+Downloading shows every episode that is running right now with what it is trying (language, quality and provider)
+
+and a progress bar with the percentage. For the few providers that do not tell how big a video is, the bar
+
+just moves back and forth. The X on the right cancels that one download, the episode then goes to the Failed tab
+
+as Cancelled so you can start it again later.
+
+Pending is the queue, in the order the episodes will start. Hover an episode and click the X to take it out,
+
+or use Clear queue to empty it. Both can be undone for a few seconds with the Undo button in the message that shows up.
+
+The bar at the very bottom of the window shows, on every page, how many episodes are downloading and pending,
+
+and a red "failed" button while there are failed downloads, clicking it takes you straight to the Failed tab.
+
+Short messages, like how many episodes were queued, show up in the bottom right corner and go away by themselves.
+
+
+
+**Failed downloads:**
+
+An episode ends up in the Failed tab when it ran out of retries (see Retries under General) or when you cancelled it.
+
+The list is saved in failed_downloads.json next to the program, so it is still there after a restart,
+
+it keeps the newest 100 entries. Every entry shows the episode, why it failed, the website and when it happened.
+
+Click an entry to see the details next to it: the reason in plain words and what usually helps
+
+(for example raising the download delay when a host limits downloads), how many attempts were made,
+
+where it was going to be saved and the link of the episode. Technical details shows the exact error
+
+and the log of the attempt, the same as in a bug report.
+
+Retry puts the episode back at the front of the queue with fresh retries, Retry all does that for the whole list.
+
+Episodes that were downloaded or queued again in the meantime are simply taken off the list.
+
+Dismiss takes an entry off the list and Clear list empties it, both can be undone for a few seconds.
+
+Copy link copies the link of the episode, Copy error copies the error details (in English) for a bug report or a question on Discord.
+
+You can select several entries with Ctrl or Shift, right click them for the same actions,
+
+press Enter to retry, Delete to dismiss and Ctrl+C to copy the links.
+
+When a download fails while you are looking at another tab or page, a message in the bottom right corner tells you,
+
+with a View button that opens the Failed tab.
+
 
 
 **Settings page features:**
@@ -128,11 +184,15 @@ limiting you, has usually passed by the time the rest of the queue has been work
 
 The default is 1 and it can be set from 0, which gives up on the first failure, up to 5. An
 
-episode waiting for another attempt is shown in the Pending panel with a (retry n/m) marker.
+episode waiting for another attempt is shown in the Pending tab with a Retry n/m label.
 
 Set Download Path allows you to set the folder your series should be downloaded to and
 
-the selected path is shown directly underneath.
+Open Download Folder opens that folder in Explorer, so you can get to your downloads in one click.
+
+The selected path is shown underneath both buttons. If the folder cannot be found anymore, for example
+
+because it was deleted or its drive is not connected, a message in the bottom right corner tells you instead.
 
 
 
@@ -183,6 +243,8 @@ Links to my Discord server (questions, bug reports and announcements), the GitHu
 
 Clicking a button opens the link in your browser, the address is also shown underneath so you can copy it.
 
+Below the links is the Create bug report button, it does the same as pressing F12 (see Reporting a bug below).
+
 
 
 **Download page features:**
@@ -200,6 +262,30 @@ and to episode is the last episode you want to download (same as above).
 The episode selection shows the episode number in the season (same as above),
 
 the episode name (if available) and the overall episode number from that series.
+
+**Reporting a bug:**
+
+If a download fails or something else does not work, press F12 anywhere in Aniloader (or click Create bug report in Settings > Support).
+
+This saves a file called Aniloader_bug_report_(date and time).txt in the folder the program is in (on your desktop if that folder can't be written to),
+
+and a message in the bottom right corner tells you where it is, with buttons that open the folder or copy the path.
+
+Send me that file on Discord together with a short description of what went wrong, best right after the problem happened.
+
+It contains everything I need to reproduce the problem: the version, your settings, the website, series and episodes that failed,
+
+every provider, language and quality that was tried and why it failed, and the program's console output of this and the previous session.
+
+Nothing is sent anywhere automatically, the file stays on your PC until you send it. It is a normal text file, so you can open it and read what is in it first
+
+(folder paths in it can contain your Windows user name).
+
+The logs folder next to the program keeps the console output of the last 5 sessions and the latest failed downloads,
+
+so a bug report still has the details after a restart or a crash.
+
+
 
 **Links:**
 [Discord](https://discord.com/invite/XqTaqUcdb2)

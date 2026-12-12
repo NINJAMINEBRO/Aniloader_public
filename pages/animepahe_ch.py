@@ -32,9 +32,11 @@ from bs4 import BeautifulSoup
 
 import animepahe_series
 import settings_manager
+import session_log
 import site_mirrors
 from downloaders import Vidstream
 from i18n import tr
+from ui.style_utils import set_role
 
 # The hostname this page handles (without www.)
 HOSTNAME = "animepahe.ch"
@@ -164,6 +166,9 @@ class _SeasonFetcher(QtCore.QThread):
             )
             self.data_ready.emit(seasons, series_name, notice, reason)
         except Exception as exc:
+            # The page only shows the message; the log keeps where it came from.
+            session_log.note_exception(
+                f"[{HOSTNAME}] the season list of {self._url} failed to load:")
             self.error.emit(str(exc))
 
 
@@ -191,7 +196,7 @@ class AnimepaheContent(QtWidgets.QWidget):
     def _build(self):
         self.status_label = QtWidgets.QLabel()
         self.status_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.status_label.setStyleSheet("color: gray; font-size: 11px;")
+        set_role(self.status_label, "caption")
 
         # Says what the site is missing, so the gaps are stated as well as drawn
         # in the season list.  Warmer than the status colour because it is the
@@ -199,7 +204,7 @@ class AnimepaheContent(QtWidgets.QWidget):
         self.gap_label = QtWidgets.QLabel()
         self.gap_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
         self.gap_label.setWordWrap(True)
-        self.gap_label.setStyleSheet("color: #c8963c; font-size: 11px;")
+        set_role(self.gap_label, "warning")
         self.gap_label.hide()
 
         from_label = QtWidgets.QLabel(tr("From:"))
@@ -381,6 +386,14 @@ class AnimepaheContent(QtWidgets.QWidget):
             self.season_start.blockSignals(False)
             self._populate_episodes(self.season_start, self.episode_start)
             self.episode_start.setCurrentIndex(0)
+        elif (self.season_end.currentIndex() == self.season_start.currentIndex()
+              and self.episode_end.currentIndex() < self.episode_start.currentIndex()):
+            # Moving "To" back onto the "From" season restarts its episode list
+            # at the first episode, which can fall before "From" - and a range
+            # that runs backwards would queue everything after "From" instead.
+            self.episode_end.blockSignals(True)
+            self.episode_end.setCurrentIndex(self.episode_start.currentIndex())
+            self.episode_end.blockSignals(False)
         self._update_gap_notice()
 
     def _on_episode_start_changed(self):

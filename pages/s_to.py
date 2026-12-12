@@ -4,8 +4,10 @@ import aiohttp
 import asyncio
 import threading
 
+import session_log
 import site_mirrors
 from i18n import tr
+from ui.style_utils import set_role
 
 # The hostname this page handles (without www.)
 HOSTNAME = "s.to"
@@ -49,6 +51,9 @@ class _SeasonFetcher(QtCore.QThread):
         try:
             self.data_ready.emit(asyncio.run(get_seasons(self._url)))
         except Exception as exc:
+            # The page only shows the message; the log keeps where it came from.
+            session_log.note_exception(
+                f"[{HOSTNAME}] the season list of {self._url} failed to load:")
             self.error.emit(str(exc))
 
 
@@ -75,7 +80,7 @@ class SToContent(QtWidgets.QWidget):
     def _build(self):
         self.status_label = QtWidgets.QLabel()
         self.status_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.status_label.setStyleSheet("color: gray; font-size: 11px;")
+        set_role(self.status_label, "caption")
 
         # "From:" / "To:" labels - identical width keeps the columns aligned
         from_label = QtWidgets.QLabel(tr("From:"))
@@ -229,6 +234,14 @@ class SToContent(QtWidgets.QWidget):
             self.season_start.blockSignals(False)
             self._populate_episodes(self.season_start, self.episode_start)
             self.episode_start.setCurrentIndex(0)
+        elif (self.season_end.currentIndex() == self.season_start.currentIndex()
+              and self.episode_end.currentIndex() < self.episode_start.currentIndex()):
+            # Moving "To" back onto the "From" season restarts its episode list
+            # at the first episode, which can fall before "From" - and a range
+            # that runs backwards would queue everything after "From" instead.
+            self.episode_end.blockSignals(True)
+            self.episode_end.setCurrentIndex(self.episode_start.currentIndex())
+            self.episode_end.blockSignals(False)
 
     def _on_episode_start_changed(self):
         if (self.season_start.currentIndex() == self.season_end.currentIndex()

@@ -16,12 +16,14 @@ DEFAULTS: dict = {
     "anikototv.to": False,
     "hanime.tv": False,
     "animepahe.ch": False,
+    "reanime.cz": False,
     "aniworld.to_cache": True,
     "s.to_cache": True,
     "bs.to_cache": True,
     "anikototv.to_cache": True,
     "hanime.tv_cache": True,
     "animepahe.ch_cache": True,
+    "reanime.cz_cache": True,
     "cache_days": 7,
     "download_path": str(base_dir()),
     "simultaneous_downloads": 3,
@@ -50,6 +52,9 @@ DEFAULTS: dict = {
         # only ever applies to that site's pages.  It still lives here because
         # the worker resolves providers through the shared enabled-list.
         {"name": "Hanime",   "enabled": True},
+        # The video host behind every reanime.cz episode; only that site's
+        # pages offer it.
+        {"name": "Flixcloud",   "enabled": True},
     ],
     "languages": [
         {"name": "Japanese · English Sub", "enabled": True},

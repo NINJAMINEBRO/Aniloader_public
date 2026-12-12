@@ -47,6 +47,7 @@ SITE_PATH_PREFIX: dict[str, str] = {
     "anikototv.to": "/watch/",
     "hanime.tv": "/videos/hentai/",
     "animepahe.ch": "/series/",
+    "reanime.cz": "/anime/",
 }
 
 # How close a mistyped slug must be to a known one before it is accepted…
