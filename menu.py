@@ -1,11 +1,13 @@
 from PySide6 import QtWidgets, QtCore, QtGui
 from urllib.parse import urlparse
 from pathlib import Path
+import ctypes
 import os
 import subprocess
 import sys
 import time
 import traceback
+import browser_fetch
 import validations as validate
 import url_autocorrect
 import site_mirrors
@@ -100,6 +102,22 @@ def _reveal_in_explorer(path: Path) -> None:
         print(f"[bugreport] Could not open the folder: {exc}")
 
 
+def _exit_now() -> None:
+    """End the process on the spot, whatever its threads are still doing.
+
+    On Windows os._exit() alone is not enough: it still lets every DLL clean up
+    after itself, and Qt then complains in the console about each thread that
+    was cut off ("QThreadStorage: entry 1 destroyed before end of thread").
+    TerminateProcess skips that step.
+    """
+    if sys.platform == "win32":
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        kernel32.TerminateProcess(kernel32.GetCurrentProcess(), 0)
+    os._exit(0)
+
+
 class MyWidget(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
@@ -156,6 +174,16 @@ class MyWidget(QtWidgets.QWidget):
             parent=self,
         )
 
+        # The status bar under every page: background activity, the download
+        # counts and - while there are any - the failed downloads.  Made before
+        # the pages: Settings flips its website toggles on while it is built,
+        # and each site without an up-to-date title cache then starts loading
+        # its titles, which is shown here.
+        self.footer = StatusFooter()
+        self.footer.failed_clicked.connect(self._show_failed_downloads)
+        self.download_manager.counts_changed.connect(self.footer.set_counts)
+        self.footer.set_counts(*self.download_manager.counts())
+
         # Non-blocking messages, in the bottom-right corner above the footer.
         self.toasts = ToastHost(
             self, bottom_offset=lambda: self.footer.height() if self.footer.isVisible() else 0)
@@ -205,13 +233,6 @@ class MyWidget(QtWidgets.QWidget):
         self.stacked.currentChanged.connect(
             lambda idx: self._clear_entry_error() if idx == 0 else None
         )
-
-        # The status bar under every page: background activity, the download
-        # counts and - while there are any - the failed downloads.
-        self.footer = StatusFooter()
-        self.footer.failed_clicked.connect(self._show_failed_downloads)
-        self.download_manager.counts_changed.connect(self.footer.set_counts)
-        self.footer.set_counts(*self.download_manager.counts())
 
         root = QtWidgets.QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -263,11 +284,11 @@ class MyWidget(QtWidgets.QWidget):
         and removes the partial file - and are waited on just long enough for
         that cleanup to finish.  Title fetchers can't be interrupted mid-scrape,
         so they are never waited on: the window is hidden immediately and, if
-        anything is still running, the process exits hard via os._exit.  That
+        anything is still running, the process exits hard via _exit_now.  That
         skips object teardown, so an abandoned fetcher can't trigger a "QThread
         destroyed while running" abort - the close is instant even mid-fetch.
         """
-        # First, as the os._exit below skips everything after it: the next
+        # First, as the _exit_now below skips everything after it: the next
         # session's bug report tells a normal close from a crash by this line.
         session_log.mark_closing()
         # The Failed list's last changes may still be waiting to be written.
@@ -293,10 +314,14 @@ class MyWidget(QtWidgets.QWidget):
             w.wait(10000)
 
         # Anything still running is a title fetcher mid-scrape (uninterruptible).
-        # Discard it and exit hard rather than wait - that's what keeps the close
-        # instant; os._exit avoids the destroy-while-running abort.
+        # Discard it - and the hidden Chrome it may be using - and exit hard
+        # rather than wait: that's what keeps the close instant, and _exit_now
+        # avoids the destroy-while-running abort.
         if any(t.isRunning() for t in self.findChildren(QtCore.QThread)):
-            os._exit(0)
+            try:
+                browser_fetch.kill_browsers()
+            finally:
+                _exit_now()
 
         super().closeEvent(event)
 

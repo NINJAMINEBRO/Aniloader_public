@@ -41,6 +41,7 @@ licensed or distributed:
 | pycryptodome | BSD / public domain |
 | seleniumbase | MIT |
 | selenium | Apache-2.0 |
+| psutil | BSD-3-Clause |
 | PyInstaller *(build only)* | GPL-2.0-or-later, with the bootloader exception that permits shipping the frozen application under any license |
 
 Also included: MIT, © 2023 ZKWolf (wolfswolke) -

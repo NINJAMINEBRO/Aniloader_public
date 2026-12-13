@@ -8,8 +8,8 @@ and publish the same number to that file.
 ``NAME`` is the human-facing label ("0.1 Development") and carries no ordering.
 """
 
-NAME: str = "0.5 Open Beta"
-BUILD: int = 20261212
+NAME: str = "0.6 Open Beta"
+BUILD: int = 20261213
 
 
 def display() -> str:

@@ -27,6 +27,8 @@ lxml==6.1.1               # the parser BeautifulSoup(..., "lxml") asks for by
                           # name; beautifulsoup4 does not pull it in itself
 seleniumbase==4.49.5      # undetected headless Chrome, for the pages behind
                           # Cloudflare and for anikototv's server list
+psutil==7.2.2             # finds and ends that Chrome when the app is closed
+                          # while using it
 
 # --- Media / crypto ----------------------------------------------------
 m3u8==6.0.0               # HLS playlist parsing in downloaders/common.py

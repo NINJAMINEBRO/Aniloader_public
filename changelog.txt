@@ -1,10 +1,18 @@
+20261213
+Added - 1 more mirror site for streamseries
+Added - streamseries is loaded in a hidden Chrome when Cloudflare blocks the normal request, like aniworld already was
+Added - cloudflare captcha solver for streamseries
+Fixed - Parallel downloads could save the wrong episode when aniworld was loaded in the hidden Chrome
+Fixed - Harmless error messages in the console when the search titles had to be loaded at the start, and when closing the program while something was still loading
+Fixed - The hidden Chrome kept running in the background when the program was closed while using it
+
 20261212
 Added - ReAnime (reanime.cz) support, all seasons of a show are grouped on one page
 Added - Flixcloud provider for ReAnime, dubbed episodes keep both the English and Japanese audio
 Added - F12 (or Settings > Support) saves a bug report next to the program, send it to me on Discord when a download fails
 Added - logs folder next to the program with the console output of the last 5 sessions and the latest failed downloads
 Added - Open Download Folder button in Settings > General, opens your download folder in Explorer
-Added - Failed tab with every download that ran out of retries or was cancelled, why it failed and what helps, with Retry, Retry all, Copy link, Copy error and Dismiss, kept after a restart
+Added - Failed tab with every download that ran out of retries or was canceled, why it failed and what helps, with Retry, Retry all, Copy link, Copy error and Dismiss, kept after a restart
 Added - Progress bar with percentage for running downloads, and a button to cancel a single download
 Added - Remove single episodes from the queue or clear the whole queue, both with Undo
 Added - Bar at the bottom of every page with the number of running, pending and failed downloads
@@ -41,6 +49,6 @@ Added - Vidstream support for anikototv
 Added - Spanish subtitles for vidstream anikototv where available
 Added - Portuguese (Brazil) subtitles for vidstream anikototv where available
 Added - Spanish (native American) subtitles for vidstream anikototv where available
-Bugfix - Kiwi-stream not working because of a website update
-Bugfix - Highlighting of chevron settings values would only disappear when clicking on the entry of this setting
-Bugfix - Updated version would not start automatically (should be fixed, will take effect next version)
+Fixed - Kiwi-stream not working because of a website update
+Fixed - Highlighting of chevron settings values would only disappear when clicking on the entry of this setting
+Fixed - Updated version would not start automatically (should be fixed, will take effect next version)

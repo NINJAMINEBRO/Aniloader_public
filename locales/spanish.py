@@ -88,6 +88,8 @@ TRANSLATIONS: dict[str, str] = {
     "This doesn't look like a hanime.tv video link.": "Esto no parece un enlace de vídeo de hanime.tv.",
     "aniworld.to refused the request (HTTP 403) and the browser fallback could not get past it either":
         "aniworld.to rechazó la solicitud (HTTP 403) y el navegador de respaldo tampoco pudo superarla",
+    "s.to refused the request (HTTP 403) and the browser fallback could not get past it either":
+        "s.to rechazó la solicitud (HTTP 403) y el navegador de respaldo tampoco pudo superarla",
     "Language: {names}": "Idioma: {names}",
     "No animepahe language enabled - showing subtitles. Pick one in Settings → Languages":
         "Ningún idioma de animepahe activado - se muestran subtítulos. Elige uno en Ajustes → Idiomas",

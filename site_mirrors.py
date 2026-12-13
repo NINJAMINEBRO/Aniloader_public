@@ -55,7 +55,7 @@ from urllib.parse import urljoin, urlparse, urlunparse
 # requests through this module without special-casing.
 SITE_MIRRORS: dict[str, tuple[str, ...]] = {
     "aniworld.to": ("aniworld.to", "aniworld.cc", "186.2.175.111"),
-    "s.to": ("s.to", "serienstream.to", "186.2.175.5"),
+    "s.to": ("s.to", "serienstream.to", "serienstream.cx", "186.2.175.5"),
     "bs.to": ("bs.to", "burningseries.cx", "burningseries.ac", "bs.cine.to"),
     # anikototv moved to .bz: .to now 301-redirects there, and the site's own
     # links (A-Z list, season strips, episode lists) are all written on .bz.
@@ -103,12 +103,14 @@ _lock = threading.Lock()
 
 
 class SiteRefused(RuntimeError):
-    """The last domain tried did answer, but refused to serve us.
+    """No domain served the page, and at least one answered only to refuse us.
 
-    Raised by :func:`fetch_text` when the final attempt failed on one of
-    :data:`_DOWN_STATUSES` rather than on the network.  A caller with a way past
-    a refusal - the browser fallback that clears a Cloudflare challenge - can
-    tell this apart from a site that could not be reached at all.
+    Raised by :func:`fetch_text` when any attempt failed on one of
+    :data:`_DOWN_STATUSES` rather than on the network.  Not just the last one:
+    a domain known not to resolve is tried last, and its failure says nothing
+    about the ones before it.  A caller with a way past a refusal - the browser
+    fallback that clears a Cloudflare challenge - can tell this apart from a
+    site that could not be reached at all.
     """
 
 
@@ -354,17 +356,19 @@ async def fetch_text(session, url: str, **kwargs) -> str:
 
     Mirrors :func:`http_get` for the async scrapers.  The final failure is
     raised rather than swallowed, so the page's error handling still reports an
-    unreachable site instead of silently showing an empty season list.
+    unreachable site instead of silently showing an empty season list.  As
+    there, a domain that refused us outranks one that could not be reached.
     """
     attempts = candidates(url)
     last_exc: Exception | None = None
+    refusal: SiteRefused | None = None
     for index, attempt in enumerate(attempts):
         host = _host_of(attempt)
         try:
             async with session.get(attempt, **kwargs) as response:
                 if response.status in _DOWN_STATUSES:
                     note_failure(host)
-                    last_exc = SiteRefused(f"{host} returned HTTP {response.status}")
+                    refusal = SiteRefused(f"{host} returned HTTP {response.status}")
                     if index + 1 < len(attempts):
                         _log_switch(attempts[index + 1], host, f"HTTP {response.status}")
                     continue
@@ -378,11 +382,14 @@ async def fetch_text(session, url: str, **kwargs) -> str:
         note_success(host)
         return text
 
-    raise last_exc if last_exc is not None else RuntimeError(f"could not fetch {url}")
+    raise refusal or last_exc or RuntimeError(f"could not fetch {url}")
 
 
-def probe(host: str) -> bool:
+def probe(host: str) -> int | None:
     """Ask *host* whether it is alive, and remember the answer.
+
+    Returns the HTTP status it answered with - one of :data:`_DOWN_STATUSES`
+    when it refused us - or None when it could not be reached at all.
 
     Cheap and rarely needed: the result is recorded, so a domain is probed once
     and every later call reads the verdict instead of repeating the request.
@@ -395,29 +402,33 @@ def probe(host: str) -> bool:
         resp = common.http_get(f"{_scheme_for(host)}://{host}/", timeout=_PROBE_TIMEOUT, retries=0)
     except Exception as exc:
         note_failure(host, hard=_is_dns_failure(exc))
-        return False
+        return None
     if resp.status_code in _DOWN_STATUSES:
         note_failure(host)
-        return False
-    note_success(host)
-    return True
+    else:
+        note_success(host)
+    return resp.status_code
 
 
 def live_url(url: str) -> str:
     """*url* on a domain that is actually answering.
 
-    This is the exit from the failover loop: the browser that bs.to resolution
-    drives, and the hoster redirects handed to a provider downloader, both fetch
-    on their own and report nothing back that could trigger a retry.  Whatever
-    URL they are given is the only one they will ever try.
+    This is the exit from the failover loop: the browsers that bs.to resolution
+    and :mod:`browser_fetch` drive, and the hoster redirects handed to a provider
+    downloader, all fetch on their own and report nothing back that could trigger
+    a retry.  Whatever URL they are given is the only one they will ever try.
 
     So this never guesses.  A domain already known to answer is used directly;
     otherwise the candidates are probed in order and the first one that responds
     wins.  Returning the primary merely because nothing had tested it yet is the
     one thing this must not do - that is how a dead domain reaches a downloader
-    that cannot fall back.  If every probe fails the best-ranked candidate is
-    returned anyway, leaving the caller to fail with a real error rather than a
-    silently wrong URL.
+    that cannot fall back.
+
+    If every probe fails, a domain that at least answered is returned: it is
+    there and refused a plain request, which a browser may well get past, while
+    the first candidate may not even resolve (s.to has not for a while).  With
+    none of those either, the best-ranked candidate is returned anyway, leaving
+    the caller to fail with a real error rather than a silently wrong URL.
     """
     if canonical(_host_of(url)) is None:
         return url                        # a hoster link, not one of our sites
@@ -425,7 +436,12 @@ def live_url(url: str) -> str:
     for option in options:
         if is_up(_host_of(option)):
             return option
+    refused = None
     for option in options:
-        if probe(_host_of(option)):
+        status = probe(_host_of(option))
+        if status is None:
+            continue                      # not reachable at all
+        if status not in _DOWN_STATUSES:
             return option
-    return options[0]
+        refused = refused or option
+    return refused or options[0]

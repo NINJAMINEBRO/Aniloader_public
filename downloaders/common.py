@@ -18,12 +18,14 @@ from os import path, makedirs, remove
 import re
 import subprocess
 import threading
-from time import sleep
-from urllib.parse import urljoin
+from time import monotonic, sleep
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
+import browser_fetch
 import session_log
+import site_mirrors
 from app_paths import base_dir
 
 # Shared browser-like headers; reused for every plain HTTP request.
@@ -110,6 +112,9 @@ def http_get(url: str, headers: dict | None = None, timeout: int = 15,
             resp = None
         else:
             if resp.status_code not in _RETRY_STATUSES:
+                if _is_sto_captcha(resp):
+                    print("[s.to] Cloudflare captcha is blocking the way")
+                    resp = cloudflare_workaround(url)
                 return resp
         # Transient failure (exception or retryable status): back off and retry,
         # unless this was the last attempt or a cancellation is pending.
@@ -121,6 +126,49 @@ def http_get(url: str, headers: dict | None = None, timeout: int = 15,
     if resp is not None:
         return resp
     raise last_exc
+
+
+# One download at a time passes s.to's captcha (see cloudflare_workaround).
+_captcha_lock = threading.Lock()
+# How long Chrome is left alone after a failed try, and until when that lasts.
+_CAPTCHA_PAUSE = 300.0  # seconds
+_captcha_retry_at = 0.0
+
+
+def _is_sto_captcha(resp: requests.Response) -> bool:
+    """True when s.to answered a hoster link with its captcha page.
+
+    That page comes as a normal HTTP 200 instead of the redirect to the hoster,
+    and only tells the player on the episode page to show a Cloudflare captcha.
+    """
+    return (site_mirrors.canonical(urlsplit(resp.url).hostname) == "s.to"
+            and "frameBridge" in resp.text)
+
+
+def cloudflare_workaround(url: str) -> requests.Response:
+    """Pass the captcha in front of the s.to link *url*, then ask for it again.
+
+    The captcha is on the episode page, which s_to.get_provider_url puts behind
+    the link's "#".  That page is opened in the hidden Chrome of browser_fetch,
+    where Cloudflare's check normally passes by itself.
+
+    Passing it counts for the whole PC, so parallel downloads take turns: the
+    first one does it, the others find their link working again.  After a failed
+    try Chrome is left alone for a while - otherwise every link of every episode
+    would start it again for nothing.
+    """
+    global _captcha_retry_at
+    with _captcha_lock:
+        resp = _session().get(url, headers=HEADERS, timeout=15)
+        if _is_sto_captcha(resp) and monotonic() >= _captcha_retry_at and not is_cancelled():
+            browser_fetch.fetch(url.partition("#")[2], "s.to", captcha=True)
+            resp = _session().get(url, headers=HEADERS, timeout=15)
+            if _is_sto_captcha(resp):
+                _captcha_retry_at = monotonic() + _CAPTCHA_PAUSE
+                print("[s.to] the captcha could not be passed")
+            else:
+                print("[s.to] captcha passed")
+        return resp
 
 
 # Size of one ranged request in fetch_ranged().  Chunks this size come down at

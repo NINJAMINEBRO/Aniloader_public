@@ -16,6 +16,13 @@ Chrome itself must be installed; without it every fetch comes back empty and
 the reason is printed.
 """
 
+import threading
+from contextlib import suppress
+
+import psutil
+
+import site_mirrors
+
 # Substrings that indicate Cloudflare is interrupting the request with an
 # interstitial / challenge page rather than serving the real page.
 _CF_MARKERS = (
@@ -27,6 +34,16 @@ _CF_MARKERS = (
     "_cf_chl_opt",
     "cf_chl",
 )
+
+# Held while a browser starts.  SeleniumBase checks whether debugging port 9222
+# is free and has Chrome claim it only a moment later, so browsers started
+# together - parallel downloads each bring their own - would all settle on it
+# and drive one and the same Chrome: handing out each other's pages, so that the
+# wrong episode gets downloaded, until the first to finish closes it on the rest.
+_start_lock = threading.Lock()
+
+# Filled in by Cloudflare's captcha once its check has passed.
+_CAPTCHA_PASSED = '[name="cf-turnstile-response"][value]:not([value=""])'
 
 
 def looks_like_cloudflare(html: str, status_code: int = 200) -> bool:
@@ -61,8 +78,16 @@ class Browser:
         self.close()
         return False
 
-    def fetch(self, url: str) -> str:
+    def fetch(self, url: str, captcha: bool = False) -> str:
         """The HTML of *url* once any Cloudflare challenge has been cleared.
+
+        *url* may name a site by its primary domain, as everything in the app
+        does: it is moved onto a domain that can be reached first, since the
+        browser gets one address and cannot try the next one by itself.
+
+        *captcha* says that the player on this s.to episode page is about to ask
+        for a captcha (see common.cloudflare_workaround): its dialog is waited
+        for and confirmed with "Weiter" once Cloudflare's check has passed.
 
         ``uc_open_with_reconnect`` briefly detaches the webdriver so the bot
         check runs without seeing automation, then reattaches once the page
@@ -74,15 +99,23 @@ class Browser:
         if sb is None:
             return ""
 
+        url = site_mirrors.live_url(url)
         html = ""
         try:
             sb.uc_open_with_reconnect(url, reconnect_time=4)
             html = sb.get_page_source()
 
-            # Older interactive challenge: a submit button labelled "Weiter".
-            if 'button type="submit"' in html and "Weiter" in html:
+            # A submit button labelled "Weiter": the older interactive challenge,
+            # and the dialog the player asks for a captcha in.  Every episode
+            # page of aniworld and s.to has that dialog, but it stays hidden
+            # unless a captcha is due, and waiting for its button to show would
+            # only cost the full 30 seconds.
+            if ('button type="submit"' in html and "Weiter" in html
+                    and (captcha or "player-prepare-form" not in html)):
                 try:
                     sb.wait_for_element_visible('button[type="submit"]', timeout=30)
+                    if captcha:
+                        sb.wait_for_element_present(_CAPTCHA_PASSED, timeout=30)
                     sb.click('button[type="submit"]')
                     sb.sleep(2)
                     html = sb.get_page_source()
@@ -113,7 +146,8 @@ class Browser:
 
             context = SB(uc=True, headless2=True)
             try:
-                self._sb = context.__enter__()
+                with _start_lock:
+                    self._sb = context.__enter__()
                 self._context = context
             except Exception as exc:
                 # Remembered, so a caller fetching many pages doesn't try (and
@@ -126,7 +160,28 @@ class Browser:
         return self._sb
 
 
-def fetch(url: str, name: str = "browser") -> str:
+def fetch(url: str, name: str = "browser", captcha: bool = False) -> str:
     """:meth:`Browser.fetch` for a single page, closing Chrome afterwards."""
     with Browser(name) as browser:
-        return browser.fetch(url)
+        return browser.fetch(url, captcha)
+
+
+def kill_browsers() -> None:
+    """Kill every hidden Chrome of this program, whichever module started it.
+
+    For when the program ends without waiting for the threads that use them.
+    Chrome and its driver are programs of their own and would simply keep
+    running - and in the exe, the driver then keeps PyInstaller's temporary
+    folder from being deleted, which the console reports as a warning.
+
+    They are recognised among our child processes by the driver's name and by
+    Chrome's debugging port: the user's own browser is a child process too when
+    a link in Settings opened it, and must be left alone.
+    """
+    for child in psutil.Process().children():
+        with suppress(psutil.Error, OSError):   # ended by itself meanwhile
+            if (child.name().startswith(("uc_driver", "chromedriver"))
+                    or any(arg.startswith("--remote-debugging-port") for arg in child.cmdline())):
+                for process in [child, *child.children(recursive=True)]:
+                    with suppress(psutil.Error, OSError):
+                        process.kill()

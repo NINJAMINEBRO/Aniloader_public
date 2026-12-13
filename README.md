@@ -1,4 +1,4 @@
-**Handbook for Aniloader ver 0.5 Open Beta**
+**Handbook for Aniloader ver 0.6 Open Beta**
 
 *I might forget to update this for some versions, but it shouldn't really change much. If you have any*
 
@@ -92,7 +92,7 @@ Short messages, like how many episodes were queued, show up in the bottom right 
 
 An episode ends up in the Failed tab when it ran out of retries (see Retries under General) or when you cancelled it.
 
-The list is saved in failed_downloads.json next to the program, so it is still there after a restart,
+The list is saved in failed\_downloads.json next to the program, so it is still there after a restart,
 
 it keeps the newest 100 entries. Every entry shows the episode, why it failed, the website and when it happened.
 
@@ -267,7 +267,7 @@ the episode name (if available) and the overall episode number from that series.
 
 If a download fails or something else does not work, press F12 anywhere in Aniloader (or click Create bug report in Settings > Support).
 
-This saves a file called Aniloader_bug_report_(date and time).txt in the folder the program is in (on your desktop if that folder can't be written to),
+This saves a file called Aniloader\_bug\_report\_(date and time).txt in the folder the program is in (on your desktop if that folder can't be written to),
 
 and a message in the bottom right corner tells you where it is, with buttons that open the folder or copy the path.
 
@@ -298,3 +298,4 @@ so a bug report still has the details after a restart or a crash.
 This is a fully open source Program that I "NMB" have made on my own with assistance of multiple tools including AI.
 
 Please redirect anyone you share this program with to my itch.io page which is the official download page as of right now, although the program is also on my GitHub.
+

@@ -4,6 +4,7 @@ import aiohttp
 import asyncio
 import threading
 
+import browser_fetch
 import session_log
 import site_mirrors
 from i18n import tr
@@ -31,6 +32,19 @@ LANGUAGE_CODES: dict[str, str] = {
     "English Dub": "Englisch",
     "Japanese · German Sub": "Ger-Sub",
 }
+
+_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0.0.0 Safari/537.36"
+    )
+}
+
+# Markup only the real pages have.  What the browser fallback brings back
+# without it is a challenge that never cleared, or Chrome's own error page.
+_HOSTER_MARKUP = "data-play-url"     # episode page: its hoster buttons
+_SEASON_MARKUP = 'id="season-nav"'   # series and season pages: the season tabs
 
 
 # ------------------------------------------------------------------
@@ -371,22 +385,44 @@ _reported: set[str] = set()
 _page_lock = threading.Lock()
 
 
+def _fetch_episode_html(url: str) -> str:
+    """The HTML of an episode page, or "" when it could not be loaded at all.
+
+    Fast path: a plain request through site_mirrors, so a backup domain answers
+    when s.to does not.  Only when every domain comes back refused - a
+    Cloudflare challenge - or the request fails outright is the page loaded in
+    an undetected browser instead (see browser_fetch).
+    """
+    try:
+        response = site_mirrors.http_get(url, headers=_HEADERS)
+        # Hoster buttons mean the page did arrive, even if one of the titles on
+        # it happens to read like a challenge ("Just a Moment").
+        if (_HOSTER_MARKUP in response.text
+                or not browser_fetch.looks_like_cloudflare(response.text, response.status_code)):
+            return response.text
+        print(f"[s.to] Cloudflare detected (HTTP {response.status_code}) for {url}")
+    except Exception as exc:
+        print(f"[s.to] requests fetch failed for {url}: {exc}")
+
+    print(f"[s.to] using browser fallback for {url}")
+    html = browser_fetch.fetch(url, "s.to")
+    return html if _HOSTER_MARKUP in html else ""
+
+
 def _episode_page(episode_url: str) -> BeautifulSoup | None:
     """The parsed episode page, fetched once per episode.
 
-    None means the page could not be fetched from any of the site's domains -
+    None means the page could not be fetched at all, not even in the browser -
     reported here, so the caller can treat None purely as "no URL".
     """
     with _page_lock:
         if episode_url in _page_cache:
             return _page_cache[episode_url]
 
-    try:
-        # Read through site_mirrors so serienstream.to answers when s.to will not.
-        soup = BeautifulSoup(site_mirrors.read_text(episode_url), "lxml")
-    except Exception as exc:
-        print(f"[s.to] could not load {episode_url}: {exc}")
-        soup = None
+    html = _fetch_episode_html(episode_url)
+    soup = BeautifulSoup(html, "lxml") if html else None
+    if soup is None:
+        print(f"[s.to] could not load {episode_url}")
 
     with _page_lock:
         _page_cache[episode_url] = soup
@@ -440,35 +476,57 @@ def get_provider_url(episode_url: str, language_code: str, provider: str) -> str
         return None
     # The provider downloader fetches this redirect itself, outside this
     # module's retry loop, so it is handed the domain currently known to be
-    # up rather than the canonical one.
-    return site_mirrors.live_url(site_mirrors.absolute(HOSTNAME, href))
+    # up rather than the canonical one.  The episode page goes along behind the
+    # "#" for common.cloudflare_workaround: s.to only shows its captcha there,
+    # the link opened on its own just leads to the main page.
+    link = site_mirrors.live_url(site_mirrors.absolute(HOSTNAME, href))
+    return f"{link}#{site_mirrors.live_url(episode_url)}"
 
 
 # ------------------------------------------------------------------
 # Scraping
 # ------------------------------------------------------------------
+# Every page is asked for with a plain request first, through site_mirrors, so
+# one of the mirrors answers when s.to does not.  A page that every domain
+# refuses - Cloudflare turning the request away - is loaded again in an
+# undetected browser instead (see browser_fetch).  Chrome is only started once a
+# page has actually been refused, and one browser serves every refused page of
+# the series, so a blocked season list costs a single launch rather than one per
+# season.
 
 # seasons = asyncio.run(get_seasons(url)) must be run like this
 async def get_seasons(url: str) -> dict:
     """Fetches all seasons and their episodes concurrently.
-    Movies are listed under Season_0.
+    Movies are listed under Season_Movies.
     """
-    async with aiohttp.ClientSession() as session:
-        # 1. Fetch the series page to discover all season links
-        html = await site_mirrors.fetch_text(session, url)
+    with browser_fetch.Browser("s.to") as browser:
+        async with aiohttp.ClientSession(headers=_HEADERS) as session:
+            # 1. Fetch the series page to discover all season links
+            html = await _fetch_page(session, url)
+            if html is None:
+                html = _fetch_refused_page(browser, url)
 
-        soup = BeautifulSoup(html, "lxml")
-        page_elements = soup.select("nav.mb-2 ul li a")
+            soup = BeautifulSoup(html, "lxml")
+            page_elements = soup.select("#season-nav a[href]")
 
-        season_items = [
-            (element.text.strip().replace("Filme", "0"),
-             site_mirrors.absolute(HOSTNAME, element.get("href")))
-            for element in page_elements
+            season_items = [
+                (element.text.strip().replace("Filme", "0"),
+                 site_mirrors.absolute(HOSTNAME, element.get("href")))
+                for element in page_elements
+            ]
+
+            # 2. Fetch all season episode pages concurrently
+            pages = await asyncio.gather(
+                *(_fetch_page(session, season_url) for _season, season_url in season_items)
+            )
+
+        # 3. Refused season pages are loaded only once every plain request is
+        #    back: it is one browser, driven one page at a time, and blocking in
+        #    it mid-gather would stall the requests still in flight.
+        results = [
+            _parse_episodes(page if page is not None else _fetch_refused_page(browser, season_url))
+            for page, (_season, season_url) in zip(pages, season_items)
         ]
-
-        # 2. Fetch all season episode pages concurrently
-        tasks = [_get_episodes(season_url, season, session) for season, season_url in season_items]
-        results = await asyncio.gather(*tasks)
 
     return {
         # "Filme" is mapped to the sentinel season "0" above; turn only that
@@ -480,10 +538,37 @@ async def get_seasons(url: str) -> dict:
     }
 
 
-async def _get_episodes(url: str, season_number: str, session: aiohttp.ClientSession) -> dict:
-    """Fetches and parses one season page, returning its episodes dict."""
-    html = await site_mirrors.fetch_text(session, url)
+async def _fetch_page(session: aiohttp.ClientSession, url: str) -> "str | None":
+    """The page at *url*, or None when every domain refused it.
 
+    A refusal (HTTP 403 and the like) is what the browser fallback can get
+    past.  Anything else - no domain reachable at all - is raised, since a
+    browser would fail on it just the same.
+    """
+    try:
+        return await site_mirrors.fetch_text(session, url)
+    except site_mirrors.SiteRefused:
+        return None
+
+
+def _fetch_refused_page(browser: browser_fetch.Browser, url: str) -> str:
+    """Load a series or season page s.to refused through the browser.
+
+    Raises when that does not bring the page either: a season left out quietly
+    would look like one without episodes.
+    """
+    print(f"[s.to] {url} was refused - loading it in the browser instead")
+    html = browser.fetch(url)
+    if _SEASON_MARKUP not in html:
+        raise RuntimeError(tr(
+            "s.to refused the request (HTTP 403) and the browser "
+            "fallback could not get past it either"
+        ))
+    return html
+
+
+def _parse_episodes(html: str) -> dict:
+    """The episodes listed on one season page, as ``{Episode_<n>: {url: title}}``."""
     soup = BeautifulSoup(html, "lxml")
     page_elements = soup.select(f"tbody tr")
     episodes_dict = {}
